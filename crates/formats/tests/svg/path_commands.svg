@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="120mm" height="120mm" viewBox="0 0 120 120">
+<g fill="none" stroke="#ff0000" stroke-width="0.1">
+<path d="M10 10 L20 15 H35 V25 L10 25 Z m30 0 l10 5 h15 v10 l-25 0 z"/>
+<path d="M10 40 C10 30 40 30 40 40 S70 50 70 40 c0 -10 15 -10 15 0 s15 15 25 3"/>
+<path d="M10 70 Q20 50 30 70 T50 70 q10 25 20 0 t20 5"/>
+<path d="M10 100a10 6 0 0 1 20 0a5 5 0 1 0 10 0l3 .5.5-3zM60 100A12 7 35 1 1 75 95"/>
+</g>
+</svg>

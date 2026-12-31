@@ -1,0 +1,10 @@
+[package]
+name = "rizak-core"
+description = "Документ і геометрія Rizak: міліметри, справжні дуги, без залежностей від інтерфейсу"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cavalier_contours = "0.9"

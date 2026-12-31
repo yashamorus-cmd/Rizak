@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Rizak
+Comment=Редактор креслень для лазера, ЧПК і плотера
+Exec=@BIN@ %f
+Icon=rizak
+Terminal=false
+Categories=Graphics;VectorGraphics;Engineering;
+MimeType=image/vnd.dxf;image/svg+xml;application/vnd.hp-hpgl;
+StartupWMClass=rizak

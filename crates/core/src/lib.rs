@@ -1,0 +1,37 @@
+//! Ядро Rizak: документ у міліметрах і точна геометрія. Дуги лишаються дугами.
+mod check;
+mod color;
+mod contour;
+mod doc;
+mod draw;
+mod edit;
+mod geom;
+mod group;
+mod history;
+mod intersect;
+mod nest;
+mod nodes;
+mod offset;
+mod order;
+mod parts;
+mod repair;
+mod shape;
+mod spline;
+
+pub use check::{Kind, Problem, check};
+pub use color::color_name;
+pub use doc::{Document, Layer, Object};
+pub use draw::*;
+pub use edit::*;
+pub use geom::{Affine, Bounds, Pt, pt};
+pub use group::*;
+pub use history::History;
+pub use intersect::*;
+pub use nest::*;
+pub use nodes::*;
+pub use offset::*;
+pub use order::{cut_order, idle_travel};
+pub use parts::{Part, Parts, split_parts};
+pub use repair::{Repaired, repair};
+pub use shape::{Shape, Vertex};
+pub use spline::Spline;

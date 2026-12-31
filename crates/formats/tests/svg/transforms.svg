@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape" width="150mm" height="150mm" viewBox="0 0 150 150">
+<g fill="none" stroke="#ff0000" stroke-width="0.1" transform="translate(20 30) rotate(25)">
+<rect x="5" y="5" width="30" height="12" transform="skewX(20)"/>
+<g transform="scale(-1 1) translate(-60 0)"><path d="M0 0h20a8 8 0 0 1 8 8v10z"/></g>
+<circle cx="40" cy="50" r="9" transform="scale(1.5 .7) skewY(-12)"/>
+<path transform="matrix(.5 .2 -.3 .9 50 10) rotate(40 10 10)" d="M0 0C20 0 30 30 10 40A20 9 15 0 0 40 50"/>
+</g>
+</svg>

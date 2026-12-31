@@ -1,0 +1,17 @@
+[package]
+name = "rizak-text"
+description = "Текст у криві для Rizak: шрифти TTF/OTF/TTC, розкладка в міліметрах, точні контури"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rizak-core.workspace = true
+fontdb = "0.24"
+rustybuzz = "0.20"
+unicode-bidi = "0.3"
+unicode-script = "0.5"
+
+[dev-dependencies]
+rizak-formats.workspace = true

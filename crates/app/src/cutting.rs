@@ -1,0 +1,321 @@
+//! Вкладка «Відступ і різ»: відступ вибраного, дії над фігурами, поправка на ширину різу.
+use crate::app::{App, Event, Slot};
+use crate::panels::note;
+use crate::props::{setting, whole};
+use crate::text::{PARTS, count, num};
+use crate::theme;
+use eframe::egui::{self, Button, ComboBox, Grid, RichText, ScrollArea};
+use rizak_core::{BoolOp, Bounds, Document, KerfStats, Object, OffsetOptions, Parts, Pt, boolean, cut_order, idle_travel, kerf, offset, pt, remove, split_parts};
+use std::sync::Arc;
+
+const CONTOURS: [&str; 3] = ["контур", "контури", "контурів"];
+/// Допуск, з яким криві стають дугами, мм.
+const TOL: f64 = 0.01;
+/// Звідки верстат починає: лівий нижній кут поля.
+const HOME: Pt = pt(0.0, 0.0);
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Side {
+    Out,
+    In,
+    Both,
+}
+
+pub struct Cutting {
+    options: OffsetOptions,
+    side: Side,
+    kerf: f64,
+    /// Дії над фігурами: лишити вихідні.
+    keep: bool,
+    /// Віднімати від найменшої фігури, а не від найбільшої.
+    smallest: bool,
+    /// Що сталося; показуємо, поки документ той самий.
+    pub report: Option<(Arc<Document>, Vec<Line>)>,
+    lost: bool,
+}
+
+impl Default for Cutting {
+    fn default() -> Cutting {
+        Cutting { options: OffsetOptions::default(), side: Side::Out, kerf: 0.2, keep: false, smallest: false, report: None, lost: false }
+    }
+}
+
+/// Рядок звіту; true — на це варто зважити.
+type Line = (String, bool);
+
+/// Новий документ, що в ньому вибрати й що про це сказати.
+type Made = Result<(Document, Vec<usize>, Vec<Line>), String>;
+
+impl App {
+    /// Рахує у фоні й застосовує одним кроком, якщо креслення тим часом не змінили.
+    fn derive(&mut self, ctx: &egui::Context, what: &str, job: impl FnOnce(&Document) -> Made + Send + 'static) {
+        let Some(doc) = self.opened.as_ref().map(|o| o.doc().clone()).filter(|_| !self.runs(Slot::Cut)) else { return };
+        self.cutting.lost = false;
+        self.background(ctx, Slot::Cut, what, move || {
+            let made = job(&doc);
+            Event::Done(Box::new(move |app| {
+                let Some(o) = &mut app.opened else { return };
+                app.cutting.lost = !Arc::ptr_eq(&doc, o.doc());
+                match made {
+                    _ if app.cutting.lost => {}
+                    Err(e) => app.error = Some(e),
+                    Ok((new, sel, lines)) => {
+                        // без змін кроку скасування немає
+                        if new != **o.doc() {
+                            o.insert(new, sel);
+                        }
+                        app.cutting.report = Some((o.doc().clone(), lines));
+                    }
+                }
+            }))
+        });
+    }
+
+    pub fn cut_tab(&mut self, ui: &mut egui::Ui) {
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+            self.cut_report(ui);
+            self.offset_section(ui);
+            ui.separator();
+            self.shapes_section(ui);
+            ui.separator();
+            self.kerf_section(ui);
+            ui.separator();
+            self.order_section(ui);
+        });
+    }
+
+    fn cut_report(&self, ui: &mut egui::Ui) {
+        let p = theme::of(ui);
+        let Some(o) = &self.opened else { return };
+        if self.cutting.lost {
+            ui.label(RichText::new("Креслення змінилося під час розрахунку, результат відкинуто. Повторіть.").color(p.bad));
+        }
+        if let Some((_, lines)) = self.cutting.report.as_ref().filter(|r| Arc::ptr_eq(&r.0, o.doc())) {
+            for (text, warn) in lines {
+                ui.label(RichText::new(text).color(if *warn { p.bad } else { p.good }));
+            }
+            ui.separator();
+        }
+    }
+
+    fn offset_section(&mut self, ui: &mut egui::Ui) {
+        let p = theme::of(ui);
+        let idle = !self.runs(Slot::Cut);
+        ui.label(RichText::new("Відступ").strong());
+        let c = &mut self.cutting;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 3.0;
+            for (side, name) in [(Side::Out, "Назовні"), (Side::In, "Всередину"), (Side::Both, "В обидва боки")] {
+                ui.selectable_value(&mut c.side, side, name).on_hover_text("Незамкнені лінії: назовні — ліворуч за напрямком, всередину — праворуч");
+            }
+        });
+        Grid::new("offset").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+            setting(ui, "Відстань, мм", &mut c.options.distance, 0.001..=1e6);
+            ui.end_row();
+            whole(ui, "Проходів", &mut c.options.passes, 1..=10_000);
+            ui.end_row();
+            if c.options.passes > 1 {
+                setting(ui, "Між проходами, мм", &mut c.options.step, 0.001..=1e6);
+                ui.end_row();
+            }
+        });
+        ui.checkbox(&mut c.options.region, "Отвори — частина фігури").on_hover_text("Назовні контур більшає, а отвори меншають");
+        let Some(o) = &mut self.opened else { return };
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("На шар").color(p.weak)).on_hover_text("Це активний шар");
+            let layers = o.doc().layers.clone();
+            ComboBox::from_id_salt("result").selected_text(layers.get(o.active).map_or("", |l| l.name.as_str())).truncate().width(ui.available_width() - 8.0).show_ui(ui, |ui| {
+                for (l, layer) in layers.iter().enumerate() {
+                    ui.selectable_value(&mut o.active, l, &layer.name);
+                }
+            });
+        });
+        let (sel, layer, options, side) = (o.selected.clone(), o.active, c.options.clone(), c.side);
+        if sel.is_empty() {
+            note(ui, "Виберіть контури.");
+        }
+        if self.primary(ui, "Зробити відступ", idle && !sel.is_empty()) {
+            self.derive(&ui.ctx().clone(), "Рахую відступ…", move |doc| step_aside(doc, &sel, layer, &options, side));
+        }
+    }
+
+    fn shapes_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Дії з фігурами").strong());
+        let ready = !self.runs(Slot::Cut) && self.opened.as_ref().is_some_and(|o| o.selected.len() > 1);
+        let mut op = None;
+        ui.horizontal(|ui| {
+            for (name, what) in [("Об'єднати", BoolOp::Unite), ("Відняти", BoolOp::Subtract), ("Перетин", BoolOp::Intersect)] {
+                if ui.add_enabled(ready, Button::new(name)).on_disabled_hover_text("Виберіть щонайменше дві замкнені фігури").clicked() {
+                    op = Some(what);
+                }
+            }
+        });
+        let c = &mut self.cutting;
+        ui.horizontal(|ui| {
+            ui.label("Віднімати від");
+            ui.selectable_value(&mut c.smallest, false, "найбільшої");
+            ui.selectable_value(&mut c.smallest, true, "найменшої");
+        });
+        ui.checkbox(&mut c.keep, "Лишити вихідні");
+        if let (Some(op), Some(o)) = (op, &self.opened) {
+            let (sel, layer, keep, smallest) = (o.selected.clone(), o.active, c.keep, c.smallest);
+            self.derive(&ui.ctx().clone(), "Складаю контури…", move |doc| combine(doc, &sel, op, layer, smallest, keep));
+        }
+    }
+
+    fn kerf_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Поправка на різ").strong());
+        note(ui, "Деталі більшають, отвори меншають на пів різу. Гравіювання й сховані шари не змінюються.");
+        ui.horizontal(|ui| setting(ui, "Ширина різу, мм", &mut self.cutting.kerf, 0.002..=1e6));
+        if !self.split_first(ui) {
+            return;
+        }
+        let Some(s) = self.opened.as_ref().and_then(|o| o.split.as_ref()) else { return };
+        let (parts, width) = (s.parts.clone(), self.cutting.kerf);
+        let n = parts.parts.len();
+        if self.primary(ui, &format!("Врахувати різ: {}", count(n, PARTS)), n > 0 && !self.runs(Slot::Cut)) {
+            self.derive(&ui.ctx().clone(), "Враховую ширину різу…", move |doc| widen(doc, &parts, width));
+        }
+    }
+
+    fn order_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Порядок різання").strong());
+        note(ui, "Спершу гравіювання й отвори, потім зовнішній контур.");
+        let Some(o) = &self.opened else { return };
+        let picked = !o.selected.is_empty();
+        let ids: Vec<usize> = if picked { o.selected.clone() } else { o.scene.layers.iter().zip(&o.visible).filter(|l| *l.1).flat_map(|l| l.0.iter().copied()).collect() };
+        let name = if picked { "Впорядкувати вибране" } else { "Впорядкувати все" };
+        if self.primary(ui, name, !self.runs(Slot::Cut) && !ids.is_empty()) {
+            self.derive(&ui.ctx().clone(), "Шукаю порядок різання…", move |doc| in_cut_order(doc, &ids, picked));
+        }
+    }
+}
+
+/// keep — лишити впорядковане вибраним.
+fn in_cut_order(doc: &Document, ids: &[usize], keep: bool) -> Made {
+    let e = cut_order(doc, ids, HOME)?;
+    let mm = |d: f64| num(d.round());
+    let line = if e.doc == *doc {
+        format!("Порядок уже такий. Холостий хід — {} мм", mm(idle_travel(doc, ids, HOME)))
+    } else {
+        format!("Холостий хід: було {} мм, стало {} мм", mm(idle_travel(doc, ids, HOME)), mm(idle_travel(&e.doc, &e.sel, HOME)))
+    };
+    Ok((e.doc, if keep { e.sel } else { vec![] }, vec![(line, false)]))
+}
+
+fn remarks(lines: &mut Vec<Line>, approximated: usize, skipped: usize) {
+    if approximated > 0 {
+        lines.push((format!("Еліпси й криві замінено дугами з точністю {} мм: {}", num(TOL), count(approximated, CONTOURS)), false));
+    }
+    if skipped > 0 {
+        lines.push((format!("Не вдалося обробити: {}", count(skipped, CONTOURS)), true));
+    }
+}
+
+fn step_aside(doc: &Document, sel: &[usize], layer: usize, o: &OffsetOptions, side: Side) -> Made {
+    let by = |sign: f64| offset(doc, sel, layer, &OffsetOptions { distance: o.distance * sign, tol: TOL, ..o.clone() });
+    let mut made = by(if side == Side::In { -1.0 } else { 1.0 })?;
+    if side == Side::Both {
+        let inner = by(-1.0)?;
+        made.objects.extend(inner.objects);
+        made.vanished += inner.vanished;
+        // той самий контур пропущено чи наближено обидва рази
+        made.skipped = made.skipped.max(inner.skipped);
+        made.approximated = made.approximated.max(inner.approximated);
+    }
+    if made.objects.is_empty() {
+        return Err(if made.vanished > 0 {
+            "Відступ завеликий: від контурів нічого не лишилося."
+        } else {
+            "Серед вибраного немає контурів, від яких можна відступити."
+        }
+        .into());
+    }
+    let mut lines = vec![(format!("Відступ {} мм: {}", num(o.distance), count(made.objects.len(), CONTOURS)), false)];
+    remarks(&mut lines, made.approximated, made.skipped);
+    if made.vanished > 0 {
+        lines.push((format!("Відступ завеликий, нічого не лишилося: {}", count(made.vanished, CONTOURS)), true));
+    }
+    let mut new = doc.clone();
+    new.objects.extend(made.objects);
+    let sel = (doc.objects.len()..new.objects.len()).collect();
+    Ok((new, sel, lines))
+}
+
+/// Замкнені фігури серед вибраного, від найбільшої. Кілька деталей — кожна з отворами; одна деталь — її контур
+/// і кожен отвір окремо: коло посеред пластини можна й відняти, і перетнути з нею.
+fn figures(doc: &Document, sel: &[usize]) -> Vec<Vec<usize>> {
+    let find = |flat: bool| -> Vec<Vec<usize>> {
+        let object = |&i: &usize| Object::new(if flat { 0 } else { doc.objects[i].layer }, doc.objects[i].shape.clone());
+        let part = Document { layers: doc.layers.clone(), objects: sel.iter().map(object).collect() };
+        match &split_parts(&part, &vec![true; doc.layers.len()]).parts[..] {
+            [p] => [p.outline.clone()].into_iter().chain(p.holes.iter().cloned()).collect(),
+            parts => parts.iter().map(|p| p.outline.iter().chain(p.holes.iter().flatten()).copied().collect()).collect(),
+        }
+    };
+    // одна фігура в одній, але на різних шарах: тоді шар ролі не грає
+    let mut list = Some(find(false)).filter(|l| l.len() > 1).unwrap_or_else(|| find(true));
+    list.iter_mut().flatten().for_each(|i| *i = sel[*i]);
+    let area = |f: &Vec<usize>| f.iter().filter_map(|&i| doc.objects[i].shape.bounds()).reduce(Bounds::union).map_or(0.0, |b| b.width() * b.height());
+    list.sort_by(|a, b| area(b).total_cmp(&area(a)));
+    list
+}
+
+fn combine(doc: &Document, sel: &[usize], op: BoolOp, layer: usize, smallest: bool, keep: bool) -> Made {
+    let mut figures = figures(doc, sel);
+    if smallest && op == BoolOp::Subtract {
+        figures.reverse();
+    }
+    let [first, rest @ ..] = &figures[..] else { return Err("Серед вибраного немає замкнених фігур.".into()) };
+    if rest.is_empty() {
+        return Err("Потрібні щонайменше дві замкнені фігури, а вибрано одну.".into());
+    }
+    // по одній: перша з другою, результат — з третьою…
+    let (mut work, mut now, mut approximated, mut skipped) = (doc.clone(), first.clone(), 0, 0);
+    for f in rest {
+        let d = boolean(&work, &now, f, op, layer, TOL)?;
+        (approximated, skipped) = (approximated + d.approximated, skipped + d.skipped);
+        let from = work.objects.len();
+        work.objects.extend(d.objects);
+        now = (from..work.objects.len()).collect();
+        if now.is_empty() {
+            return Err(if op == BoolOp::Intersect {
+                "Фігури не мають спільної частини."
+            } else {
+                "Після віднімання нічого не лишилося."
+            }
+            .into());
+        }
+    }
+    let used = figures.concat();
+    let mut lines = vec![(format!("Готово: {}", count(now.len(), CONTOURS)), false)];
+    remarks(&mut lines, approximated, skipped);
+    if used.len() < sel.len() {
+        lines.push((format!("Лишено як є (незамкнене, гравіювання, повтори): {}", sel.len() - used.len()), true));
+    }
+    let mut new = if keep { doc.clone() } else { remove(doc, &used).doc };
+    let from = new.objects.len();
+    new.objects.extend(work.objects.drain(now[0]..));
+    let sel = (from..new.objects.len()).collect();
+    Ok((new, sel, lines))
+}
+
+fn widen(doc: &Document, parts: &Parts, width: f64) -> Made {
+    let (new, KerfStats { shifted, approximated, vanished, open, skipped, duplicates }) = kerf(doc, parts, width, TOL)?;
+    if shifted + vanished == 0 {
+        return Err("Жоден контур не вдалося змістити: виправте креслення у вкладці «Перевірка».".into());
+    }
+    let mut lines = vec![(format!("Різ {} мм враховано: {}. Повторне натискання додасть його ще раз", num(width), count(shifted, CONTOURS)), false)];
+    remarks(&mut lines, approximated, skipped);
+    let rest = [(vanished, "Прибрано отвори, менші за ширину різу"), (open, "Незамкнені лінії без змін"), (duplicates, "Прибрано повтори старих контурів")];
+    lines.extend(rest.into_iter().filter(|r| r.0 > 0).map(|(n, text)| (format!("{text}: {n}"), true)));
+    // ядро може не перенести групу на зміщений контур: про це краще сказати, ніж мовчати
+    let tied = |i: &usize| !doc.objects[*i].groups.is_empty();
+    let rings: Vec<&Vec<usize>> = parts.parts.iter().flat_map(|p| [&p.outline].into_iter().chain(&p.holes)).collect();
+    let lone = (0..doc.objects.len()).filter(tied).count() - rings.iter().flat_map(|r| r.iter()).filter(|i| tied(i)).count();
+    let least = lone + rings.iter().filter(|r| r.iter().any(|i| tied(i))).count();
+    if new.objects.iter().filter(|o| !o.groups.is_empty()).count() + vanished + duplicates < least {
+        lines.push(("Зміщені контури вийшли з груп: згрупуйте їх ще раз у вкладці «Деталі»".into(), true));
+    }
+    Ok((new, vec![], lines))
+}

@@ -1,0 +1,98 @@
+//! Один вхід для всіх форматів: інтерфейсу не треба знати, як кожен читається.
+use crate::{Import, Level, dxf_layer_renames, read_dxf, read_plt, read_svg, write_dxf, write_plt, write_svg_report};
+use rizak_core::{Document, Shape};
+use std::path::Path;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    Dxf,
+    Svg,
+    Plt,
+}
+
+/// Записаний файл і те, що в ньому вийшло не так, як у документі. Показати людині.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Written {
+    pub bytes: Vec<u8>,
+    pub notes: Vec<String>,
+}
+
+/// Точність ламаних у PLT, мм.
+const PLT_TOL: f64 = 0.01;
+
+impl Format {
+    pub const ALL: [Format; 3] = [Format::Dxf, Format::Svg, Format::Plt];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Dxf => "DXF",
+            Format::Svg => "SVG",
+            Format::Plt => "PLT (HPGL)",
+        }
+    }
+    /// Розширення файлів; перше — те, з яким зберігаємо.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Format::Dxf => &["dxf"],
+            Format::Svg => &["svg"],
+            Format::Plt => &["plt", "hpgl", "hpg"],
+        }
+    }
+    pub fn from_path(path: &Path) -> Option<Format> {
+        let ext = path.extension()?.to_str()?.to_lowercase();
+        Format::ALL.into_iter().find(|f| f.extensions().contains(&ext.as_str()))
+    }
+    /// За вмістом — для файлів без розширення чи з чужим.
+    pub fn guess(bytes: &[u8]) -> Format {
+        let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_lowercase();
+        if head.contains("<svg") || head.trim_start().starts_with("<?xml") {
+            Format::Svg
+        } else if head.contains("section") || head.starts_with("autocad binary dxf") {
+            Format::Dxf
+        } else {
+            Format::Plt
+        }
+    }
+
+    pub fn read(self, bytes: Vec<u8>) -> Result<Import, String> {
+        match self {
+            Format::Dxf => read_dxf(bytes),
+            Format::Svg => read_svg(bytes),
+            Format::Plt => read_plt(bytes),
+        }
+    }
+
+    pub fn write(self, doc: &Document) -> Result<Written, String> {
+        match self {
+            Format::Dxf => {
+                let notes = dxf_layer_renames(doc).into_iter().map(|(a, b)| format!("Шар «{a}» у файлі називається «{b}»")).collect();
+                Ok(Written { bytes: write_dxf(doc)?, notes })
+            }
+            Format::Svg => {
+                let (bytes, report) = write_svg_report(doc)?;
+                let place = |layer: &str| if layer.is_empty() { String::new() } else { format!(" — шар «{layer}»") };
+                let notes = report.items.iter().filter(|i| i.level != Level::Note).map(|i| format!("{}{}: {}", i.text, place(&i.layer), i.count)).collect();
+                Ok(Written { bytes, notes })
+            }
+            Format::Plt => {
+                let shown = |o: &&rizak_core::Object| doc.layers.get(o.layer).is_some_and(|l| l.visible);
+                let hidden = doc.objects.iter().filter(|o| !shown(o)).count();
+                let straight = |s: &Shape| matches!(s, Shape::Line { .. }) || matches!(s, Shape::Path { v, .. } if v.iter().all(|v| v.bulge == 0.0));
+                let curved = doc.objects.iter().filter(shown).filter(|o| !straight(&o.shape)).count();
+                let mut notes = vec![];
+                if hidden > 0 {
+                    notes.push(format!("Сховані шари не записано, щоб плотер їх не вирізав: {hidden}"));
+                }
+                if curved > 0 {
+                    notes.push(format!("Дуги й криві записано короткими відрізками з точністю {} мм: {curved}", PLT_TOL.to_string().replace('.', ",")));
+                }
+                Ok(Written { bytes: write_plt(doc, PLT_TOL)?, notes })
+            }
+        }
+    }
+}
+
+/// Читає файл за розширенням, а якщо воно незнайоме — за вмістом.
+pub fn read_any(path: &Path, bytes: Vec<u8>) -> Result<Import, String> {
+    Format::from_path(path).unwrap_or_else(|| Format::guess(&bytes)).read(bytes)
+}
