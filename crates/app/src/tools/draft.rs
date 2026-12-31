@@ -128,7 +128,7 @@ impl Draft {
                 }
                 None => Shape::arc3(a, aim, self.points[1]),
             },
-            Tool::Select | Tool::Node | Tool::Hand | Tool::Ruler | Tool::Knife | Tool::Trim => None,
+            Tool::Select | Tool::Node | Tool::Hand | Tool::Ruler | Tool::Text | Tool::Knife | Tool::Trim => None,
         }
     }
 

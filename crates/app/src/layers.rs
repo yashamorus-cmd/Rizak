@@ -75,7 +75,9 @@ impl App {
                     }
                     swatch(ui, p.layer(doc.layers[l].color));
                     let color = doc.layers[l].color;
-                    right(ui, format!("{}   {}", numbered(self.jobs.turn(color), self.jobs.of(color).name()), o.scene.layers[l].len()));
+                    let job = self.jobs.of(color);
+                    let work = if self.jobs.skipped(color) && !job.name().is_empty() { "без виводу".into() } else { numbered(self.jobs.turn(color), job.name()) };
+                    right(ui, format!("{work}   {}", o.scene.layers[l].len()));
                     let place = Rect::from_min_max(pos2(ui.min_rect().left() + 58.0, ui.max_rect().top()), pos2(ui.max_rect().right() - 142.0, ui.max_rect().bottom()));
                     let name = RichText::new(&doc.layers[l].name).color(if on { p.text } else { p.weak });
                     ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center))).add(Label::new(name).truncate());

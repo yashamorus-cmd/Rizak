@@ -119,7 +119,7 @@ impl Opened {
         let active = scene.layers.iter().position(|l| !l.is_empty()).unwrap_or(0);
         let history = History::new(doc);
         Opened {
-            format: path.as_deref().and_then(Format::from_path).unwrap_or(Format::Dxf),
+            format: path.as_deref().and_then(Format::for_writing).unwrap_or(Format::Dxf),
             path,
             units,
             report,

@@ -13,7 +13,7 @@ use eframe::egui::{
 use rizak_core::Kind;
 use rizak_formats::Level;
 
-const ROW: f32 = 27.0;
+pub const ROW: f32 = 27.0;
 
 /// Список будь-якої довжини: будуємо лише видимі рядки. Повертає рядок, по якому клікнули.
 pub fn rows(ui: &mut egui::Ui, n: usize, active: impl Fn(usize) -> bool, mut draw: impl FnMut(&mut egui::Ui, usize)) -> Option<usize> {
@@ -77,15 +77,21 @@ impl App {
                 }
             };
             add(ui, Icon::New, "", "Нове креслення (Ctrl+N)", idle, Cmd::New);
-            add(ui, Icon::Open, "Відкрити", "Відкрити DXF, SVG або PLT (Ctrl+O)", idle, Cmd::Open);
+            add(ui, Icon::Open, "Відкрити", "Відкрити DXF, SVG, PLT або PDF (Ctrl+O)", idle, Cmd::Open);
             add(ui, Icon::Save, "Зберегти", "Зберегти (Ctrl+S)", idle && o.is_some(), Cmd::Save);
             add(ui, Icon::SaveAs, "", "Зберегти як… (Ctrl+Shift+S)", idle && o.is_some(), Cmd::SaveAs);
             ui.separator();
-            add(ui, Icon::Undo, "", "Скасувати (Ctrl+Z)", o.is_some_and(|o| o.history.can_undo()), Cmd::Undo);
-            add(ui, Icon::Redo, "", "Повернути (Ctrl+Shift+Z або Ctrl+Y)", o.is_some_and(|o| o.history.can_redo()), Cmd::Redo);
+            let edit = !self.preview.on;
+            add(ui, Icon::Undo, "", "Скасувати (Ctrl+Z)", edit && o.is_some_and(|o| o.history.can_undo()), Cmd::Undo);
+            add(ui, Icon::Redo, "", "Повернути (Ctrl+Shift+Z або Ctrl+Y)", edit && o.is_some_and(|o| o.history.can_redo()), Cmd::Redo);
             ui.separator();
             add(ui, Icon::Fit, "", "Показати все (F)", o.is_some(), Cmd::Fit);
-            cmd = self.options(ui).or(cmd);
+            if icons::button(ui, Icon::Preview, "", "Перегляд шляху (F5)", self.opened.is_some(), self.preview.on) {
+                cmd = Some(Cmd::Preview);
+            }
+            if edit {
+                cmd = self.options(ui).or(cmd);
+            }
             if let Some(w) = self.work() {
                 ui.add_space(8.0);
                 ui.spinner();

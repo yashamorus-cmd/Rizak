@@ -1,10 +1,16 @@
 //! Порядок різання: усе, що всередині деталі, — раніше за її контур, інакше деталь випаде до того,
 //! як у ній виріжуть отвори. Далі — щоразу найближче, щоб верстат менше їздив даремно.
 use crate::edit::picks;
-use crate::{Bounds, Document, Edited, Pt, Shape, pt, split_parts};
+use crate::{Bounds, Document, Edited, Object, Pt, Shape, pt, split_parts};
 
 /// Більше об'єктів не впорядковуємо: пошук найближчого росте квадратично.
 const MAX_OBJECTS: usize = 30_000;
+/// Стільки паралельних ліній рядок за рядком — уже заливка. Менше — звичайні лінії: їх варто впорядкувати.
+const MIN_FILL: usize = 20;
+/// Лінії заливки, ближчі поперек, мм, — в одному рядку. Найменший крок заливки вдесятеро більший.
+const SAME_ROW: f64 = 1e-3;
+/// Скільки рамок одна в одній знімаємо, шукаючи деталі всередині.
+const MAX_FRAMES: usize = 8;
 
 /// Де верстат починає фігуру й де закінчує; замкнену — в одній точці.
 fn ends(s: &Shape) -> Option<(Pt, Pt)> {
@@ -60,17 +66,116 @@ fn turn(doc: &Document, i: usize, turns: &[u32]) -> u32 {
     turns.get(doc.objects[i].layer).copied().unwrap_or(u32::MAX)
 }
 
+/// Скільки деталей випаде до того, як у них виріжуть отвори: шар отвору за чергою пізніший за шар контуру.
+/// turns — як у by_turn. cuts — шари, які справді ріжуть: сховані, рамка й гравіювання дали б хибну тривогу.
+pub fn holes_after_outline(doc: &Document, turns: &[u32], cuts: &[bool]) -> usize {
+    let mut ids: Vec<usize> = (0..doc.objects.len()).filter(|&i| cuts.get(doc.objects[i].layer).copied().unwrap_or(false)).collect();
+    let part = |ids: &[usize]| {
+        let part = Document { layers: vec![], objects: ids.iter().map(|&i| doc.objects[i].clone()).collect() };
+        split_parts(&part, &[]).parts
+    };
+    let turn = |i: usize| turn(doc, i, turns);
+    let last = ids.iter().map(|&i| turn(i)).max();
+    let mut found = 0;
+    for _ in 0..MAX_FRAMES {
+        // з однією чергою на всіх cut_order сам ставить отвори першими
+        if ids.iter().all(|&i| Some(turn(i)) == last) {
+            break;
+        }
+        let mut inside = vec![];
+        // отвір на іншому шарі split_parts вважає гравіюванням, тому шукаємо серед inner
+        for p in part(&ids).into_iter().filter(|p| !p.inner.is_empty()) {
+            let own = turn(ids[p.outline[0]]);
+            if Some(own) == last {
+                // контур, що ріжеться останнім, нікому не шкодить, але може бути рамкою, за якою деталей не видно
+                inside.extend(p.holes.iter().flatten().chain(&p.inner).map(|&i| ids[i]));
+                continue;
+            }
+            let late: Vec<usize> = p.inner.iter().map(|&i| ids[i]).filter(|&i| turn(i) > own).collect();
+            found += usize::from(!part(&late).is_empty());
+        }
+        inside.sort_unstable();
+        ids = inside;
+    }
+    found
+}
+
+/// Заливка, яку верстат проходить рядок за рядком.
+struct Sweep {
+    layer: usize,
+    /// Найдовша лінія: за нею напрямок найточніший.
+    long: Pt,
+    last: (Pt, Pt),
+    /// У який бік ідуть рядки; 0 — поки що один рядок.
+    up: f64,
+}
+
+impl Sweep {
+    /// Чи продовжує лінія заливку: паралельна й лежить далі в тому самому рядку або в наступному.
+    fn take(&mut self, layer: usize, (a, b): (Pt, Pt)) -> bool {
+        let v = b - a;
+        let (long, short) = if v.len() <= self.long.len() { (self.long, v) } else { (if v.dot(self.long) < 0.0 { v * -1.0 } else { v }, self.long) };
+        let across = |p: Pt| p.dot(pt(-long.y, long.x)) / long.len();
+        let rise = across(a - self.last.1);
+        let next = if rise.abs() <= SAME_ROW { v.dot(self.last.1 - self.last.0) > 0.0 && v.dot(a - self.last.1) >= 0.0 } else { rise * self.up >= 0.0 };
+        if layer != self.layer || across(short).abs() > SAME_ROW || !next {
+            return false;
+        }
+        if rise.abs() > SAME_ROW {
+            self.up = rise.signum();
+        }
+        (self.long, self.last) = (long, (a, b));
+        true
+    }
+}
+
+/// Відділяє заливки від решти. Заливка вже йде змійкою, а ліній у ній сотні тисяч: шукати для кожної найближчу довго й ні до чого.
+fn split_fills(doc: &Document, ids: &[usize], fill: &[bool]) -> (Vec<Piece>, Vec<usize>) {
+    let (mut runs, mut now): (Vec<Vec<usize>>, Option<Sweep>) = (vec![], None);
+    for &i in ids {
+        let o = &doc.objects[i];
+        let line = match o.shape {
+            Shape::Line { a, b } if fill.get(o.layer) == Some(&true) => Some((a, b)),
+            _ => None,
+        };
+        let goes_on = line.zip(now.as_mut()).is_some_and(|(line, sweep)| sweep.take(o.layer, line));
+        match runs.last_mut().filter(|_| goes_on) {
+            Some(run) => run.push(i),
+            None => {
+                now = line.map(|(a, b)| Sweep { layer: o.layer, long: b - a, last: (a, b), up: 0.0 });
+                runs.push(vec![i]);
+            }
+        }
+    }
+    let (fills, rest): (Vec<_>, Vec<_>) = runs.into_iter().partition(|r| r.len() >= MIN_FILL);
+    let end = |i: usize| ends(&doc.objects[i].shape).unwrap_or_default();
+    (fills.into_iter().map(|r| Piece { start: end(r[0]).0, end: end(r[r.len() - 1]).1, objects: r }).collect(), rest.concat())
+}
+
 /// Порядок різання за чергою шарів: спершу на всьому кресленні все з найменшим номером, потім наступне;
-/// усередині одного номера — як у cut_order.
-pub fn cut_order_by(doc: &Document, sel: &[usize], from: Pt, turns: &[u32]) -> Result<Edited, String> {
+/// усередині одного номера — заливки, далі як у cut_order. fill — шари, на яких гравіюють: лише там шукаємо заливку,
+/// і лінії в ній лишаються підряд, як були.
+pub fn cut_order_by(doc: &Document, sel: &[usize], from: Pt, turns: &[u32], fill: &[bool]) -> Result<Edited, String> {
     let mut e = by_turn(doc, sel, turns);
     if e.sel.is_empty() {
         return Err("Нічого не вибрано".into());
     }
     let mut pos = from;
     for group in e.sel.chunk_by(|&a, &b| turn(&e.doc, a, turns) == turn(&e.doc, b, turns)).map(<[usize]>::to_vec).collect::<Vec<_>>() {
-        e.doc = cut_order(&e.doc, &group, pos)?.doc;
-        pos = group.last().and_then(|&i| ends(&e.doc.objects[i].shape)).map_or(pos, |p| p.1);
+        let (mut fills, rest) = split_fills(&e.doc, &group, fill);
+        let mut order = vec![];
+        while let Some(p) = take_nearest(&mut fills, pos) {
+            pos = p.end;
+            order.extend(p.objects);
+        }
+        let others = &group[order.len()..];
+        order.extend(rest);
+        let objects: Vec<Object> = order.iter().map(|&i| e.doc.objects[i].clone()).collect();
+        group.iter().zip(objects).for_each(|(&slot, o)| e.doc.objects[slot] = o);
+        if let Some(&last) = others.last() {
+            e.doc = cut_order(&e.doc, others, pos)?.doc;
+            pos = ends(&e.doc.objects[last].shape).map_or(pos, |p| p.1);
+        }
     }
     Ok(e)
 }

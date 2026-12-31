@@ -29,11 +29,14 @@ impl App {
             }
             return;
         }
+        self.ask_page(ctx);
         self.ask_units(ctx);
         self.ask_fix(ctx);
         self.ask_save(ctx);
         self.ask_machine(ctx);
         self.ask_material(ctx);
+        self.ask_text(ctx);
+        self.ask_record(ctx);
     }
 
     fn ask_units(&mut self, ctx: &egui::Context) {

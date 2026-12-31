@@ -227,7 +227,7 @@ pub fn place(doc: &Document, sel: &[usize], anchor: (Anchor, Anchor), at: Pt) ->
     move_by(doc, sel, by)
 }
 
-fn corner(b: &Bounds, anchor: (Anchor, Anchor)) -> Pt {
+pub(crate) fn corner(b: &Bounds, anchor: (Anchor, Anchor)) -> Pt {
     pt(anchor.0.of(b.min.x, b.max.x), anchor.1.of(b.min.y, b.max.y))
 }
 

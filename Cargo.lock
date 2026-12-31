@@ -2046,6 +2046,8 @@ dependencies = [
  "rfd",
  "rizak-core",
  "rizak-formats",
+ "rizak-rd",
+ "rizak-text",
 ]
 
 [[package]]
@@ -2066,6 +2068,13 @@ dependencies = [
  "serde_json",
  "svgtypes",
  "weezl",
+]
+
+[[package]]
+name = "rizak-rd"
+version = "0.1.0"
+dependencies = [
+ "rizak-core",
 ]
 
 [[package]]

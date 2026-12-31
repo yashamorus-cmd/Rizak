@@ -86,15 +86,24 @@ pub fn whole(ui: &mut egui::Ui, name: &str, v: &mut usize, range: std::ops::Rang
     }
 }
 
-/// Дев'ять точок: яка з них опорна.
-fn anchors(ui: &mut egui::Ui, a: &mut (Anchor, Anchor)) {
+/// Назви точок: рядок — знизу вгору, у ньому — зліва направо.
+const SIDES: [[&str; 3]; 3] = [["ліворуч унизу", "унизу", "праворуч унизу"], ["ліворуч", "посередині", "праворуч"], ["ліворуч угорі", "угорі", "праворуч угорі"]];
+
+pub fn side_name((x, y): (Anchor, Anchor)) -> &'static str {
+    let at = |a| ANCHORS.iter().position(|o| *o == a).unwrap_or(0);
+    SIDES[at(y)][at(x)]
+}
+
+/// Дев'ять точок: яка з них вибрана.
+pub fn anchors(ui: &mut egui::Ui, a: &mut (Anchor, Anchor), tip: &str) {
     let p = theme::of(ui);
     let (r, _) = ui.allocate_exact_size(Vec2::splat(54.0), Sense::hover());
     ui.painter().rect_stroke(r.shrink(9.0), 0.0, Stroke::new(1.0, p.weak), egui::StrokeKind::Middle);
     for (x, ax) in ANCHORS.into_iter().enumerate() {
         for (y, ay) in ANCHORS.into_iter().enumerate() {
             let c = egui::Rect::from_min_size(r.min + vec2(x as f32, 2.0 - y as f32) * 18.0, Vec2::splat(18.0));
-            let resp = ui.interact(c, ui.scope_id().with(("anchor", x, y)), Sense::click()).on_hover_text("Опорна точка: відлік X і Y, лишається на місці");
+            let resp = ui.interact(c, ui.scope_id().with(("anchor", x, y)), Sense::click()).on_hover_text(tip);
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *a == (ax, ay), side_name((ax, ay))));
             let (on, hot) = (*a == (ax, ay), resp.hovered());
             let (size, fill) = if on { (10.0, p.accent) } else { (7.0, if hot { p.hover } else { p.panel }) };
             ui.painter().rect(
@@ -136,7 +145,7 @@ impl App {
             let at = spot(&b, a);
             let width = ((ui.available_width() - 130.0) * 0.5).clamp(50.0, 100.0);
             ui.horizontal(|ui| {
-                anchors(ui, &mut self.props.anchor);
+                anchors(ui, &mut self.props.anchor, "Опорна точка: відлік X і Y, лишається на місці");
                 egui::Grid::new("place").num_columns(4).min_col_width(0.0).spacing([6.0, 5.0]).show(ui, |ui| {
                     if let Some(x) = number(ui, "X", at.x, width) {
                         out = Some(place(doc, sel, a, pt(x, at.y)));

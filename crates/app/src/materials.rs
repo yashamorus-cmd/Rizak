@@ -5,16 +5,31 @@ use crate::icons::{self, Icon};
 use crate::jobs::Job;
 use crate::text::{num, parse_num};
 use crate::theme;
-use eframe::egui::{self, Color32, Frame, Grid, Key, Popup, Response, Role, ScrollArea, TextEdit, TextStyle, WidgetInfo, vec2};
+use eframe::egui::{self, CollapsingHeader, Color32, ComboBox, Frame, Grid, Key, Popup, Response, Role, ScrollArea, TextEdit, TextStyle, WidgetInfo, vec2};
 
 /// Порожнє значення — людина його ще не вписала.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct Mode {
-    /// Відсотки.
+    /// Найбільша потужність, відсотки.
     pub power: Option<f64>,
+    /// Потужність на малій швидкості (у кутах), відсотки; порожньо — як найбільша.
+    pub min: Option<f64>,
     /// Міліметри за секунду.
     pub speed: Option<f64>,
     pub passes: Option<u32>,
+    /// Обдув. None — не вказано: без нього деревина може зайнятися, тож замість людини не вирішуємо.
+    pub air: Option<bool>,
+}
+
+/// Режим, у якому є все, щоб різати.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Ready {
+    pub power: f64,
+    pub min: f64,
+    pub speed: f64,
+    pub passes: u32,
+    /// None — людина не вказала.
+    pub air: Option<bool>,
 }
 
 #[derive(Clone, Default, PartialEq, Debug)]
@@ -26,6 +41,14 @@ struct Material {
 /// Роботи, що мають режим; у цьому порядку вони йдуть у таблиці й у файлі налаштувань.
 const JOBS: [Job; 3] = [Job::Cut, Job::Score, Job::Engrave];
 const COLUMNS: [&str; 3] = ["Потужність, %", "Швидкість, мм/с", "Проходи"];
+const MIN_POWER: &str = "Мін. потужність, %";
+const AIR: &str = "Обдув";
+const AIRS: [(Option<bool>, &str); 3] = [(None, "—"), (Some(true), "Так"), (Some(false), "Ні")];
+/// Необов'язкові частини режиму у файлі налаштувань.
+const MIN_KEY: &str = "min";
+const AIR_KEY: &str = "air";
+const ON: &str = "on";
+const OFF: &str = "off";
 const MAX_POWER: f64 = 100.0;
 const MAX_SPEED: f64 = 2000.0;
 const MAX_PASSES: u32 = 99;
@@ -42,6 +65,8 @@ struct Form {
     at: Option<usize>,
     name: String,
     cells: Cells,
+    mins: [String; JOBS.len()],
+    airs: [Option<bool>; JOBS.len()],
     /// Вікно вже показували: курсор у назву ставимо лише раз.
     shown: bool,
     /// «Видалити» натиснули вперше.
@@ -88,54 +113,148 @@ fn passes(text: &str) -> Option<Option<u32>> {
     if text.is_empty() { Some(None) } else { text.parse().ok().filter(|n| (1..=MAX_PASSES).contains(n)).map(Some) }
 }
 
+fn above(text: &str, max: f64) -> Option<String> {
+    real(text, max).is_none().then(|| format!("Більше 0, до {}", num(max)))
+}
+
 /// Що не так із полем цієї колонки.
 fn problem(column: usize, text: &str) -> Option<String> {
-    let above = |max: f64| real(text, max).is_none().then(|| format!("Більше 0, до {}", num(max)));
     match column {
-        0 => above(MAX_POWER),
-        1 => above(MAX_SPEED),
+        0 => above(text, MAX_POWER),
+        1 => above(text, MAX_SPEED),
         _ => passes(text).is_none().then(|| format!("Ціле, 1–{MAX_PASSES}")),
+    }
+}
+
+/// Мінімальна потужність не може перевищити найбільшу, вписану поруч.
+fn min_problem(min: &str, power: &str) -> Option<String> {
+    let above = above(min, MAX_POWER);
+    if above.is_some() || min.trim().is_empty() {
+        return above;
+    }
+    match real(power, MAX_POWER) {
+        Some(None) => Some("Спершу потужність".into()),
+        Some(Some(max)) if real(min, max).is_none() => Some("Не більше за потужність".into()),
+        _ => None, // про хибну потужність уже сказано під її полем
     }
 }
 
 impl Mode {
     /// Неправильне значення стає порожнім.
     fn read([power, speed, count]: [&str; 3]) -> Mode {
-        Mode { power: real(power, MAX_POWER).flatten(), speed: real(speed, MAX_SPEED).flatten(), passes: passes(count).flatten() }
+        Mode { power: real(power, MAX_POWER).flatten(), speed: real(speed, MAX_SPEED).flatten(), passes: passes(count).flatten(), ..Mode::default() }
+    }
+    /// «65/20/2» або «65/20/2/min=30/air=on». None — це взагалі не режим.
+    fn parse(word: &str) -> Option<Mode> {
+        let parts: Vec<&str> = word.split('/').collect();
+        if parts.len() == 1 {
+            return None;
+        }
+        let Some((head, rest)) = parts.split_first_chunk::<3>() else { return Some(Mode::default()) };
+        let mut out = Mode::read(*head);
+        for part in rest {
+            // зайва частина без назви — числа могли зсунутися, тож не віримо жодному
+            let Some((key, value)) = part.split_once('=') else { return Some(Mode::default()) };
+            match key {
+                MIN_KEY => out.min = real(value, MAX_POWER).flatten(),
+                AIR_KEY => out.air = [(ON, true), (OFF, false)].iter().find(|a| a.0 == value).map(|a| a.1),
+                _ => {} // записала новіша версія
+            }
+        }
+        Some(out)
+    }
+    /// Додаткові частини пишемо, лише коли вони є: такий рядок прочитає й старіша версія.
+    fn text(&self) -> String {
+        let min = self.min.map(|v| format!("/{MIN_KEY}={}", num(v))).unwrap_or_default();
+        let air = self.air.map(|on| format!("/{AIR_KEY}={}", if on { ON } else { OFF })).unwrap_or_default();
+        self.cells().join("/") + &min + &air
     }
     fn cells(&self) -> [String; 3] {
         let real = |v: Option<f64>| v.map_or(String::new(), num);
         [real(self.power), real(self.speed), self.passes.map_or(String::new(), |n| n.to_string())]
     }
 
+    /// Усе для різання або чого бракує.
+    pub fn ready(&self) -> Result<Ready, &'static str> {
+        let (power, speed) = match (self.power, self.speed) {
+            (Some(power), Some(speed)) => (power, speed),
+            (None, None) => return Err("Впишіть потужність і швидкість"),
+            (None, _) => return Err("Впишіть потужність"),
+            (_, None) => return Err("Впишіть швидкість"),
+        };
+        let min = self.min.unwrap_or(power);
+        if min > power {
+            return Err("Мін. потужність більша за найбільшу");
+        }
+        Ok(Ready { power, min, speed, passes: self.passes.unwrap_or(1), air: self.air })
+    }
+
     /// Одним рядком, без порожніх значень.
     pub fn short(&self) -> String {
-        let parts = [self.power.map(|v| format!("{} %", num(v))), self.speed.map(|v| format!("{} мм/с", num(v))), self.passes.map(|n| format!("×{n}"))];
+        let min = self.min.map_or(String::new(), |v| format!("{}–", num(v)));
+        let parts = [self.power.map(|v| format!("{min}{} %", num(v))), self.speed.map(|v| format!("{} мм/с", num(v))), self.passes.map(|n| format!("×{n}"))];
         parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 }
 
 impl Material {
-    /// «65/20/2 // 30/200/1 Назва». Не та кількість частин — числа могли зсунутися, тож не віримо всьому рядку.
+    /// «65/20/2 // 30/200/1 Назва». Зіпсований режим стає порожнім, а матеріал лишається.
     fn parse(line: &str) -> Option<Material> {
         let mut words = line.trim().splitn(JOBS.len() + 1, ' ');
         let mut modes = [Mode::default(); JOBS.len()];
         for m in &mut modes {
-            let parts: Vec<&str> = words.next()?.split('/').collect();
-            *m = Mode::read(parts.try_into().ok()?);
+            *m = Mode::parse(words.next()?)?;
         }
         let name = clean(words.next()?);
         (!name.is_empty()).then_some(Material { name, modes })
     }
     fn text(&self) -> String {
-        let modes = self.modes.map(|m| m.cells().join("/"));
+        let modes = self.modes.map(|m| m.text());
         format!("own_material={} {}\n", modes.join(" "), self.name)
+    }
+}
+
+impl Form {
+    fn wrong_min(&self) -> bool {
+        self.mins.iter().zip(&self.cells).any(|(min, row)| min_problem(min, &row[0]).is_some())
+    }
+
+    /// Те, що вписують рідко, — згорнуте, доки порожнє.
+    fn more(&mut self, ui: &mut egui::Ui, first: bool) {
+        let used = self.mins.iter().any(|m| !m.trim().is_empty()) || self.airs.iter().any(Option::is_some);
+        // помилку не можна сховати: інакше не видно, чому не зберігається
+        let open = if self.wrong_min() { Some(true) } else { first.then_some(used) };
+        CollapsingHeader::new("Ще").open(open).show_unindented(ui, |ui| {
+            Grid::new("more").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
+                ui.label("");
+                ui.label(MIN_POWER).on_hover_text("На поворотах. Порожньо — як потужність");
+                ui.label(AIR);
+                ui.end_row();
+                for (i, job) in JOBS.iter().enumerate() {
+                    ui.label(job.name());
+                    let wrong = min_problem(&self.mins[i], &self.cells[i][0]);
+                    ui.vertical(|ui| input(ui, &format!("{}: {MIN_POWER}", job.name()), &mut self.mins[i], 90.0, wrong.as_deref()));
+                    let air = &mut self.airs[i];
+                    let now = AIRS.iter().find(|a| a.0 == *air).map_or("", |a| a.1);
+                    let list = ComboBox::from_id_salt(("air", i)).selected_text(now).show_ui(ui, |ui| {
+                        for (value, name) in AIRS {
+                            ui.selectable_value(air, value, name);
+                        }
+                    });
+                    list.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{}: {AIR}", job.name())));
+                    ui.end_row();
+                }
+            });
+        });
     }
 }
 
 impl Materials {
     pub fn open(&self) -> bool {
         self.form.is_some()
+    }
+    pub fn name(&self) -> &str {
+        &self.chosen
     }
     fn current(&self) -> Option<usize> {
         self.own.iter().position(|m| m.name == self.chosen)
@@ -152,23 +271,24 @@ impl Materials {
 
     fn form(&self, at: Option<usize>) -> Form {
         let m = at.map(|i| self.own[i].clone()).unwrap_or_default();
-        Form { at, name: m.name, cells: m.modes.map(|m| m.cells()), ..Form::default() }
+        let mins = m.modes.map(|m| m.min.map_or(String::new(), num));
+        Form { at, name: m.name, cells: m.modes.map(|m| m.cells()), mins, airs: m.modes.map(|m| m.air), ..Form::default() }
     }
     fn touched(&self, f: &Form) -> bool {
         let old = self.form(f.at);
-        (&f.name, &f.cells) != (&old.name, &old.cells)
+        (&f.name, &f.cells, &f.mins, f.airs) != (&old.name, &old.cells, &old.mins, old.airs)
     }
     fn name_problem(&self, f: &Form) -> Option<&'static str> {
         let name = clean(&f.name);
         if name.is_empty() { Some("Впишіть назву") } else { self.taken(&name, f.at).then_some("Така назва вже є") }
     }
     fn ready(&self, f: &Form) -> bool {
-        self.name_problem(f).is_none() && f.cells.iter().all(|row| row.iter().enumerate().all(|(c, text)| problem(c, text).is_none()))
+        self.name_problem(f).is_none() && !f.wrong_min() && f.cells.iter().all(|row| row.iter().enumerate().all(|(c, text)| problem(c, text).is_none()))
     }
     /// Новий матеріал одразу стає вибраним.
     fn put(&mut self, f: &Form) {
-        let modes = f.cells.each_ref().map(|row| Mode::read(row.each_ref().map(String::as_str)));
-        let m = Material { name: clean(&f.name), modes };
+        let mode = |i: usize| Mode { min: real(&f.mins[i], MAX_POWER).flatten(), air: f.airs[i], ..Mode::read(f.cells[i].each_ref().map(String::as_str)) };
+        let m = Material { name: clean(&f.name), modes: std::array::from_fn(mode) };
         self.chosen = m.name.clone();
         match f.at {
             Some(i) => self.own[i] = m,
@@ -222,10 +342,16 @@ impl App {
         // рамка — щоб було видно, що це кнопка, а не напис
         let look = ui.visuals().widgets.inactive;
         let frame = Frame::new().fill(look.weak_bg_fill).stroke(look.bg_stroke).corner_radius(7);
-        let button = frame.show(ui, |ui| icons::show(ui, Icon::Rect, &label, "Режими лазера — з матеріалу", true, false)).inner;
+        let button = frame.show(ui, |ui| icons::show(ui, Icon::Material, &label, "Режими лазера — з матеріалу", true, false)).inner;
         let (mut picked, mut form) = (None, None);
         Popup::menu(&button).show(|ui| {
             ui.set_min_width(270.0);
+            if !self.materials.own.is_empty() {
+                if ui.selectable_label(now.is_none(), "Без матеріалу").clicked() {
+                    picked = Some(String::new());
+                }
+                ui.separator();
+            }
             ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
                 for (i, m) in self.materials.own.iter().enumerate() {
                     if ui.selectable_label(now == Some(i), &m.name).clicked() {
@@ -260,7 +386,8 @@ impl App {
             ui.label("Назва");
             let wrong = self.materials.name_problem(&form).filter(|_| self.materials.touched(&form));
             let first = input(ui, "Назва матеріалу", &mut form.name, 300.0, wrong);
-            if !std::mem::replace(&mut form.shown, true) {
+            let opened = !std::mem::replace(&mut form.shown, true);
+            if opened {
                 first.request_focus();
             }
             Grid::new("modes").num_columns(COLUMNS.len() + 1).spacing([12.0, 8.0]).show(ui, |ui| {
@@ -278,6 +405,7 @@ impl App {
                     ui.end_row();
                 }
             });
+            form.more(ui, opened);
             ui.horizontal(|ui| {
                 let mut answer = self.primary(ui, "Зберегти", self.materials.ready(&form)).then_some(Answer::Save);
                 if ui.button("Скасувати").clicked() {
@@ -363,7 +491,7 @@ mod tests {
         w.app.materials.own.iter().map(|m| m.name.as_str()).collect()
     }
     fn mode(power: f64, speed: f64, passes: u32) -> Mode {
-        Mode { power: Some(power), speed: Some(speed), passes: Some(passes) }
+        Mode { power: Some(power), speed: Some(speed), passes: Some(passes), ..Mode::default() }
     }
     fn plywood() -> Material {
         Material { name: "Фанера 4 мм".into(), modes: [mode(65.5, 20.0, 2), Mode::default(), Mode { passes: None, ..mode(30.0, 200.0, 1) }] }
@@ -391,7 +519,7 @@ mod tests {
         assert!(!w.app.materials.open());
         assert_eq!(names(&w), ["Фанера 4 мм"]);
         let m = &w.app.materials;
-        assert_eq!(m.mode(Job::Cut), Some(&Mode { power: Some(65.5), speed: Some(20.25), passes: None }));
+        assert_eq!(m.mode(Job::Cut), Some(&Mode { power: Some(65.5), speed: Some(20.25), ..Mode::default() }));
         assert_eq!((m.mode(Job::Score), m.mode(Job::Engrave).unwrap().passes), (Some(&Mode::default()), Some(3)));
         assert_eq!((m.mode(Job::Frame), m.mode(Job::None)), (None, None));
         assert!(!w.opened().dirty(), "матеріал — не частина креслення");
@@ -497,6 +625,90 @@ mod tests {
     }
 
     #[test]
+    fn min_power_and_air_are_under_more() {
+        const MIN: &str = "Різати: Мін. потужність, %";
+        let mut w = with(vec![plywood()]);
+        menu(&mut w, BUTTON);
+        menu(&mut w, "Змінити…");
+        assert!(w.find(MIN).is_none(), "порожнє — згорнуте");
+        w.press("Ще");
+        retype(&mut w, MIN, "70");
+        w.press("Зберегти");
+        assert!(w.app.materials.open(), "більша за найбільшу 65,5");
+        for (min, power, want) in [
+            ("70", "65,5", Some("Не більше за потужність")),
+            ("65,5", "65,5", None),
+            ("", "", None),
+            ("30", " ", Some("Спершу потужність")),
+            ("0", "", Some("Більше 0, до 100")),
+            ("30", "абв", None),
+        ] {
+            assert_eq!(min_problem(min, power).as_deref(), want, "{min} / {power}");
+        }
+        w.press("Ще");
+        assert!(w.find(MIN).is_some(), "помилку не сховати");
+        retype(&mut w, MIN, "30");
+        w.press("Різати: Обдув");
+        w.press("Так");
+        w.press("Зберегти");
+        assert!(!w.app.materials.open());
+        let m = *w.app.materials.mode(Job::Cut).unwrap();
+        assert_eq!(m, Mode { min: Some(30.0), air: Some(true), ..mode(65.5, 20.0, 2) });
+        assert_eq!(m.short(), "30–65,5 % · 20 мм/с · ×2");
+        assert_eq!(w.app.materials.mode(Job::Engrave).unwrap().air, None);
+        // вписане видно одразу
+        menu(&mut w, BUTTON);
+        menu(&mut w, "Змінити…");
+        assert!(w.find(MIN).is_some());
+    }
+
+    #[test]
+    fn material_is_unchosen() {
+        let mut w = with(vec![plywood()]);
+        menu(&mut w, BUTTON);
+        menu(&mut w, "Без матеріалу");
+        assert_eq!((w.app.materials.mode(Job::Cut), names(&w).len()), (None, 1));
+        assert!(Materials::parse(&w.app.materials.text()).current().is_none());
+    }
+
+    #[test]
+    fn ready_says_what_is_missing() {
+        let full = Ready { power: 65.0, min: 65.0, speed: 20.0, passes: 1, air: None };
+        assert_eq!(Mode { passes: None, ..mode(65.0, 20.0, 1) }.ready(), Ok(full));
+        assert_eq!(Mode { min: Some(30.0), air: Some(false), ..mode(65.0, 20.0, 3) }.ready(), Ok(Ready { min: 30.0, passes: 3, air: Some(false), ..full }));
+        assert_eq!(Mode::default().ready(), Err("Впишіть потужність і швидкість"));
+        assert_eq!(Mode { power: None, ..mode(65.0, 20.0, 1) }.ready(), Err("Впишіть потужність"));
+        assert_eq!(Mode { speed: None, ..mode(65.0, 20.0, 1) }.ready(), Err("Впишіть швидкість"));
+        assert_eq!(Mode { min: Some(70.0), ..mode(65.0, 20.0, 1) }.ready(), Err("Мін. потужність більша за найбільшу"));
+    }
+
+    #[test]
+    fn old_new_and_future_settings_are_read() {
+        let old = "65,5/20/2 // 30/200/ Фанера 4 мм";
+        assert_eq!(Material::parse(old), Some(plywood()));
+        assert_eq!(plywood().text(), format!("own_material={old}\n"), "без нових значень рядок такий, як був");
+        let mut m = plywood();
+        m.modes[0] = Mode { min: Some(30.5), air: Some(true), ..m.modes[0] };
+        m.modes[1].air = Some(false);
+        m.modes[2].min = Some(5.0);
+        assert_eq!(m.text(), "own_material=65,5/20/2/min=30,5/air=on ///air=off 30/200//min=5 Фанера 4 мм\n");
+        assert_eq!(Materials::parse(&m.text()).own, [m]);
+        let full = Mode { min: Some(30.0), air: Some(true), ..mode(65.0, 20.0, 2) };
+        for (word, want) in [
+            ("65/20/2/min=30/fan=7/air=on/x=", full),
+            ("65/20/2/min=abc/air=maybe", mode(65.0, 20.0, 2)),
+            ("650/20/2/min=30/air=on", Mode { power: None, ..full }),
+            // зсув: краще порожньо, ніж хибна потужність
+            ("20/2", Mode::default()),
+            ("65//20/2", Mode::default()),
+            ("65/20/2/30/on", Mode::default()),
+            ("20/2/min=30/air=on", Mode { power: Some(20.0), speed: Some(2.0), air: Some(true), ..Mode::default() }),
+        ] {
+            assert_eq!(Material::parse(&format!("{word} // 30/200/ Дуб")).map(|m| (m.modes[0], m.modes[2], m.name)), Some((want, plywood().modes[2], "Дуб".into())), "{word}");
+        }
+    }
+
+    #[test]
     fn long_name_keeps_the_button_narrow() {
         let name = format!("{} 4 мм", "Ш".repeat(35));
         assert_eq!(brief(&name, |s| s.chars().count() <= 12), "ШШШШШ… 4 мм");
@@ -527,8 +739,7 @@ mod tests {
 
     #[test]
     fn broken_settings_are_ignored() {
-        for bad in ["", "own_material=", "own_material=65/20/2 // Назва", "own_material=// // //", "own_material=65/20 // // Назва", "own_material=1/2/3/4 // // Назва", "=\n==="]
-        {
+        for bad in ["", "own_material=", "own_material=65/20/2 // Назва", "own_material=// // //", "own_material=65 // // Назва", "=\n==="] {
             assert!(Materials::parse(bad).own.is_empty(), "{bad}");
         }
         let m = Materials::parse("material=Нема\nown_material=650/20/2 x/-1/0 NaN/inf/1,5 Дуб\nсміття\nown_material=1/1/1 // // дуб\n own_material = 5,5/7/1 // // Бук \r\n");

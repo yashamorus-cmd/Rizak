@@ -1,8 +1,8 @@
-//! Що верстат робить лініями кожного кольору (ріже, надрізає чи гравіює) і в якій черзі. До документа не належить.
+//! Що верстат робить лініями кожного кольору (ріже, надрізає чи гравіює) і в якій черзі, а що пропускає. До документа не належить.
 use crate::app::App;
 use crate::props::field;
 use crate::theme;
-use eframe::egui::{self, ComboBox, RichText, Role, Sense, Stroke, TextStyle, WidgetInfo, vec2};
+use eframe::egui::{self, Checkbox, ComboBox, RichText, Role, Sense, Stroke, TextStyle, WidgetInfo, vec2};
 use rizak_core::{Document, color_name};
 
 type Rgb = [u8; 3];
@@ -24,6 +24,7 @@ const JOBS: [(Job, &str, &str); 5] = [
     (Job::Frame, "Рамка аркуша", "frame"),
     (Job::None, "Не вказано", "none"),
 ];
+const SEND: &str = "Виводити";
 const MAX_TURN: u32 = 99;
 /// «Без номера» у файлі налаштувань.
 const NO_TURN: &str = "none";
@@ -46,6 +47,8 @@ pub struct Jobs {
     works: Vec<(Rgb, Job)>,
     /// None — людина прибрала номер.
     turns: Vec<(Rgb, Option<u32>)>,
+    /// Кольори, які на верстат не виводимо.
+    skips: Vec<Rgb>,
 }
 
 /// Номер черги з тексту; порожньо — без номера. None — це не номер.
@@ -99,9 +102,24 @@ impl Jobs {
         doc.layers.iter().map(|l| self.turn(l.color).unwrap_or(u32::MAX)).collect()
     }
 
+    /// Чи не виводити цей колір на верстат.
+    pub fn skipped(&self, color: Rgb) -> bool {
+        self.skips.contains(&color)
+    }
+    pub fn set_skipped(&mut self, color: Rgb, skip: bool) {
+        self.skips.retain(|c| *c != color);
+        if skip {
+            self.skips.push(color);
+        }
+    }
+
     pub fn parse(text: &str) -> Jobs {
         let mut out = Jobs::default();
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            if key.trim() == "skip" {
+                rgb(value.trim()).into_iter().for_each(|c| out.set_skipped(c, true));
+                continue;
+            }
             let Some((hex, word)) = value.trim().split_once(' ') else { continue };
             let (Some(color), word) = (rgb(hex), word.trim()) else { continue };
             match key.trim() {
@@ -118,7 +136,8 @@ impl Jobs {
         let hex = |[r, g, b]: Rgb| format!("{r:02x}{g:02x}{b:02x}");
         let works = self.works.iter().map(|(c, job)| format!("job={} {}\n", hex(*c), word(*job)));
         let turns = self.turns.iter().map(|(c, turn)| format!("turn={} {}\n", hex(*c), turn.map_or(NO_TURN.to_owned(), |t| t.to_string())));
-        works.chain(turns).collect()
+        let skips = self.skips.iter().map(|c| format!("skip={}\n", hex(*c)));
+        works.chain(turns).chain(skips).collect()
     }
 }
 
@@ -128,25 +147,40 @@ pub fn numbered(turn: Option<u32>, name: &str) -> String {
 }
 
 impl App {
-    /// Робота й черга для кольору активного шару — одразу для всіх шарів цього кольору.
+    /// Чи виводити, робота й черга для кольору активного шару — одразу для всіх шарів цього кольору.
     pub fn job_choice(&mut self, ui: &mut egui::Ui, color: Rgb) {
         let mut job = self.jobs.of(color);
         let old = job;
         let now = self.jobs.turn(color);
         let mut typed = None;
+        let mut on = !self.jobs.skipped(color);
+        let was = on;
         let title = |job| JOBS.iter().find(|j| j.0 == job).map_or("", |j| j.1);
         ui.horizontal(|ui| {
             ui.label("Робота");
-            let list = ComboBox::from_id_salt("job").selected_text(title(job)).show_ui(ui, |ui| {
+            let width = ui.available_width() - 8.0;
+            let list = ComboBox::from_id_salt("job").selected_text(title(job)).truncate().width(width).show_ui(ui, |ui| {
                 for (j, name, _) in JOBS {
                     ui.selectable_value(&mut job, j, name);
                 }
             });
             list.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, "Робота"));
             list.response.on_hover_text("Для всіх шарів цього кольору");
+        });
+        ui.horizontal(|ui| {
             ui.label("Черга").on_hover_text("1 — першим, порожньо — останнім");
             typed = field(ui, "Черга", &now.map_or(String::new(), |n| n.to_string()), 34.0).and_then(|t| turn(&t));
+            if matches!(old, Job::Frame | Job::None) {
+                // такі лінії на верстат не йдуть і без прапорця
+                ui.add_enabled(false, Checkbox::new(&mut false, SEND)).on_disabled_hover_text("Спершу виберіть роботу");
+            } else {
+                ui.checkbox(&mut on, SEND).on_hover_text("Чи потрапить цей колір у файл станка");
+            }
         });
+        if on != was {
+            self.jobs.set_skipped(color, !on);
+            self.save_settings();
+        }
         if job != old {
             self.jobs.set(color, job);
             self.save_settings();
@@ -269,6 +303,41 @@ mod tests {
     }
 
     #[test]
+    fn color_is_not_sent_when_unchecked() {
+        let mut w = window(&[BLACK, GREEN]);
+        assert!(!w.app.jobs.skipped(BLACK));
+        w.press("Виводити");
+        assert_eq!((w.app.jobs.skipped(BLACK), w.app.jobs.skipped(GREEN), w.opened().dirty()), (true, false, false));
+        w.press("Виводити");
+        assert!(!w.app.jobs.skipped(BLACK));
+        w.app.jobs.set(BLACK, Job::Frame);
+        w.press("Виводити");
+        assert!(!w.app.jobs.skipped(BLACK), "рамку вимикати нема чого");
+    }
+
+    #[test]
+    fn row_fits_the_narrowest_panel() {
+        let mut w = Window::new();
+        w.app.jobs.set(BLACK, Job::Frame);
+        let mut width = 0.0;
+        for _ in 0..3 {
+            let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(Default::default(), vec2(1280.0, 800.0))), ..Default::default() };
+            let mut out = w.ctx.run_ui(input, |ui| {
+                width = ui
+                    .scope(|ui| {
+                        ui.set_max_width(246.0);
+                        w.app.job_choice(ui, BLACK);
+                    })
+                    .response
+                    .rect
+                    .width();
+            });
+            out.textures_delta.clear();
+        }
+        assert!(width <= 246.0, "ширший за панель: {width}");
+    }
+
+    #[test]
     fn settings_survive_restart() {
         let mut j = Jobs::default();
         j.set([255, 0, 0], Job::Frame);
@@ -276,8 +345,11 @@ mod tests {
         j.set(BLACK, Job::None);
         j.set_turn(GREEN, Some(1));
         j.set_turn(ORANGE, None);
+        j.set_skipped(ORANGE, true);
+        j.set_skipped(GREEN, true);
+        j.set_skipped(GREEN, false);
         let again = Jobs::parse(&j.text());
-        assert_eq!((again.works, again.turns), (j.works.clone(), j.turns.clone()));
+        assert_eq!((again.works, again.turns, again.skips), (j.works.clone(), j.turns.clone(), vec![ORANGE]));
         assert_eq!((again_of(&j), j.turn(GREEN), j.turn(ORANGE), j.turn(BLACK)), ([Job::Frame, Job::None, Job::Score], Some(1), None, None));
         for bad in [
             "job=",
@@ -292,9 +364,12 @@ mod tests {
             "turn=ff0000 100",
             "turn=ff0000 1,5",
             "turn=ff0000",
+            "skip=",
+            "skip=ff00",
+            "skip=чорний",
         ] {
             let j = Jobs::parse(bad);
-            assert!(j.works.is_empty() && j.turns.is_empty(), "{bad}");
+            assert!(j.works.is_empty() && j.turns.is_empty() && j.skips.is_empty(), "{bad}");
         }
     }
     fn again_of(j: &Jobs) -> [Job; 3] {

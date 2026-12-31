@@ -118,15 +118,86 @@ fn turns_go_before_everything() {
     // дві деталі з отворами й гравіюванням; черга: гравіювання — усюди першим
     let d =
         doc(vec![rect(0., 0., 40., 30.), circle(20., 15., 5.), line((5., 5.), (9., 5.)), rect(100., 0., 40., 30.), circle(120., 15., 5.), line((105., 5.), (109., 5.))], &[2, 5]);
-    let e = cut_order_by(&d, &all(&d), HOME, &[2, 1]).unwrap();
+    let e = cut_order_by(&d, &all(&d), HOME, &[2, 1], &[]).unwrap();
     assert_eq!(order(&d, &e.doc), [2, 5, 4, 3, 1, 0], "різ починається там, де закінчилося гравіювання; отвір — раніше за контур");
     // навпаки: спершу весь різ
-    let e = cut_order_by(&d, &all(&d), HOME, &[1, 2]).unwrap();
+    let e = cut_order_by(&d, &all(&d), HOME, &[1, 2], &[]).unwrap();
     assert_eq!(order(&d, &e.doc)[4..], [5, 2]);
     // однакові номери — як без черги; шар без номера — останній
-    assert_eq!(cut_order_by(&d, &all(&d), HOME, &[7, 7]).unwrap(), cut_order(&d, &all(&d), HOME).unwrap());
+    assert_eq!(cut_order_by(&d, &all(&d), HOME, &[7, 7], &[]).unwrap(), cut_order(&d, &all(&d), HOME).unwrap());
     assert_eq!(order(&d, &by_turn(&d, &all(&d), &[1]).doc), [0, 1, 3, 4, 2, 5]);
     // невибране не рухається
     assert_eq!(order(&d, &by_turn(&d, &[0, 1, 2], &[2, 1]).doc), [2, 0, 1, 3, 4, 5]);
-    assert!(cut_order_by(&d, &[], HOME, &[]).is_err());
+    assert!(cut_order_by(&d, &[], HOME, &[], &[]).is_err());
+}
+
+/// Прямокутник із лініями через 0,1 мм на шарі гравіювання.
+fn filled(shapes: Vec<Shape>, angle: f64) -> Document {
+    let mut d = doc(shapes, &[]);
+    let made = hatch(&d, &all(&d), 1, &HatchOptions { step: 0.1, angle, cross: false }).unwrap();
+    d.objects.extend(made.objects);
+    d
+}
+
+#[test]
+fn a_big_fill_is_not_reordered() {
+    // отвір робить у рядку по дві лінії; разом — понад 200 тисяч
+    let d = filled(vec![rect(0., 0., 10., 10100.), rect(2., 1., 6., 10098.)], 0.);
+    assert!(d.objects.len() > 200_000);
+    let start = std::time::Instant::now();
+    let e = cut_order_by(&d, &all(&d), HOME, &[2, 1], &[false, true]).unwrap();
+    assert!(start.elapsed().as_secs_f64() < 5.0, "{:?}", start.elapsed());
+    assert!(e.doc.objects[..d.objects.len() - 2] == d.objects[2..], "заливка як була, без перестановок");
+    assert_eq!(e.doc.objects[d.objects.len() - 2..], [d.objects[1].clone(), d.objects[0].clone()]);
+    assert!(cut_order_by(&d, &all(&d), HOME, &[2, 1], &[]).is_err(), "на шарах різу межа лишається");
+}
+
+#[test]
+fn a_fill_stays_whole_and_ordinary_lines_are_ordered() {
+    // дальня заливка, ближня під кутом, між ними три гравійовані лінії навперемішку
+    let (far, near) = (filled(vec![rect(200., 0., 9., 9.)], 0.), filled(vec![rect(10., 0., 9., 9.)], 30.));
+    let marks = [line((60., 0.), (61., 0.)), line((40., 0.), (41., 0.)), line((50., 0.), (51., 0.))].map(|s| Object::new(1, s));
+    let d = Document { objects: [&far.objects[1..], &marks, &near.objects[1..]].concat(), ..far.clone() };
+    let e = cut_order_by(&d, &all(&d), HOME, &[], &[false, true]).unwrap();
+    let want = [&near.objects[1..], &far.objects[1..], &[marks[0].clone(), marks[2].clone(), marks[1].clone()]].concat();
+    assert!(e.doc.objects == want, "ближня заливка, дальня, далі лінії — від найближчої");
+    assert!(cut_order_by(&e.doc, &e.sel, HOME, &[], &[false, true]).unwrap().doc == e.doc);
+    // мало паралельних ліній — ще не заливка
+    let few = doc((0..10).map(|i| line((100. - i as f64, 0.), (100. - i as f64, 5.))).collect(), &(0..10).collect::<Vec<_>>());
+    let e = cut_order_by(&few, &all(&few), HOME, &[], &[false, true]).unwrap();
+    assert_eq!(order(&few, &e.doc), (0..10).rev().collect::<Vec<_>>());
+}
+
+#[test]
+fn holes_cut_after_their_outline_are_counted() {
+    // шари: 0 — різ, 1 — отвори, 2 — рамка довкола всього
+    let mut d = doc(
+        vec![
+            rect(0., 0., 40., 30.),
+            circle(20., 15., 5.),
+            rect(100., 0., 40., 30.),
+            circle(120., 15., 5.),
+            circle(130., 15., 1.),
+            line((105., 5.), (109., 5.)),
+            rect(200., 0., 9., 9.),
+        ],
+        &[1, 3, 4, 5],
+    );
+    let on = [true; 3];
+    assert_eq!(holes_after_outline(&d, &[3, 2], &on), 0);
+    assert_eq!(holes_after_outline(&d, &[3, 3], &on), 0, "однакова черга: отвори перші й так");
+    assert_eq!(holes_after_outline(&d, &[1, 2], &on), 2, "деталі, а не отвори");
+    assert_eq!(holes_after_outline(&d, &[1], &on), 2, "без номера — останній");
+    assert_eq!(holes_after_outline(&d, &[1, 2], &[true, false]), 0, "сховане й гравіювання не рахуємо");
+    d.objects.remove(1);
+    assert_eq!(holes_after_outline(&d, &[1, 2], &on), 1);
+    // рамка не ховає деталей, яким номером її не познач
+    d.layer("Рамка");
+    d.objects.push(Object::new(2, rect(-10., -10., 300., 100.)));
+    assert_eq!(holes_after_outline(&d, &[1, 2], &on), 1);
+    assert_eq!(holes_after_outline(&d, &[1, 2, 5], &on), 1);
+    // незамкнена лінія — не отвір
+    d.objects.retain(|o| !matches!(o.shape, Shape::Circle { .. }));
+    assert_eq!(holes_after_outline(&d, &[1, 2], &on), 0);
+    assert_eq!(holes_after_outline(&Document::default(), &[], &[]), 0);
 }

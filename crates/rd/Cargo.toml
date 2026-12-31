@@ -1,0 +1,10 @@
+[package]
+name = "rizak-rd"
+description = "Файли .rd для контролерів Ruida: читання й запис"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rizak-core.workspace = true

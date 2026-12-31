@@ -28,6 +28,7 @@ pub enum Tool {
     Arc,
     Polygon,
     Star,
+    Text,
     Knife,
     Trim,
 }
@@ -44,15 +45,9 @@ const fn info(tool: Tool, icon: Icon, key: Key, tip: &'static str, hint: &'stati
     Info { tool, icon, key, tip, hint }
 }
 
-pub const TOOLS: [Info; 16] = [
+pub const TOOLS: [Info; 17] = [
     info(Tool::Select, Icon::Select, Key::V, "Вибір (V)", "Shift — додати до вибраного; квадратики — розмір, кружок — поворот"),
-    info(
-        Tool::Node,
-        Icon::Node,
-        Key::N,
-        "Вузли (N)",
-        "За середину — вигнути, подвійний клік — новий вузол, Delete — прибрати, B — розірвати",
-    ),
+    info(Tool::Node, Icon::Node, Key::N, "Вузли (N)", "За середину — вигнути, подвійний клік — новий вузол, Delete — прибрати, B — розірвати"),
     info(Tool::Hand, Icon::Hand, Key::H, "Рухати полотно (H)", "Коліщатко — масштаб"),
     info(Tool::Ruler, Icon::Ruler, Key::M, "Лінійка (M)", "Дві точки; Shift — крок 15°, Esc — скинути"),
     info(Tool::Line, Icon::Line, Key::L, "Відрізок (L)", "Дві точки або довжина й кут («100 30») і Enter; Shift — крок 15°"),
@@ -65,13 +60,14 @@ pub const TOOLS: [Info; 16] = [
     info(Tool::Arc, Icon::Arc, Key::A, "Дуга за трьома точками (A)", "Початок, кінець і вигин; замість вигину — радіус і Enter"),
     info(Tool::Polygon, Icon::Polygon, Key::G, "Багатокутник (G)", "Центр і вершина або радіус і Enter"),
     info(Tool::Star, Icon::Star, Key::S, "Зірка (S)", "Центр і промінь або радіус і Enter"),
+    info(Tool::Text, Icon::Text, Key::T, "Текст (T)", "Клік — де починається текст"),
     info(Tool::Knife, Icon::Knife, Key::K, "Ніж (K)", "Ріже вибране, а без вибору — усе видиме; Shift — крок 15°"),
     info(Tool::Trim, Icon::Trim, Key::X, "Обрізати до перетину (X)", "Клік прибирає шматок між перетинами"),
 ];
 
 impl Tool {
     pub fn draws(self) -> bool {
-        !matches!(self, Tool::Select | Tool::Node | Tool::Hand | Tool::Ruler | Tool::Knife | Tool::Trim)
+        !matches!(self, Tool::Select | Tool::Node | Tool::Hand | Tool::Ruler | Tool::Text | Tool::Knife | Tool::Trim)
     }
     /// Скільки точок задають фігуру; у ламаної — скільки завгодно.
     fn points(self) -> usize {

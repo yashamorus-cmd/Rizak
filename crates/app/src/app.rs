@@ -7,14 +7,17 @@ use crate::machine::Machines;
 use crate::materials::Materials;
 use crate::nesting::Nesting;
 use crate::opened::{Opened, same_file};
+use crate::pages::{self, Pages};
+use crate::preview::Preview;
 use crate::props::Props;
 use crate::tabs::Tab;
 use crate::text::file_name;
+use crate::textbox::TextBox;
 use crate::theme;
 use crate::tools::{NodeAct, TOOLS, Tool};
 use eframe::egui::{self, Frame, Key, Modifiers, RichText, vec2};
 use rizak_core::{Document, Order, Parts, Problem, Pt, Repaired, by_turn, check, repair, split_parts};
-use rizak_formats::{Format, Import, Units, Written, read_any, save_atomic};
+use rizak_formats::{Format, Import, Units, Written, save_atomic};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -32,6 +35,8 @@ pub enum Cmd {
     Redo,
     All,
     Fit,
+    /// Увійти в перегляд шляху або вийти.
+    Preview,
     Escape,
     Tool(Tool),
     Units,
@@ -55,7 +60,7 @@ pub enum Cmd {
 
 const SHIFT_CTRL: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
 /// consume_key не зважає на зайвий Shift, тому сполучення з ним — першими.
-const KEYS: [(Modifiers, Key, Cmd); 29] = [
+const KEYS: [(Modifiers, Key, Cmd); 30] = [
     (SHIFT_CTRL, Key::G, Cmd::Ungroup),
     (Modifiers::COMMAND, Key::G, Cmd::Group),
     (Modifiers::COMMAND, Key::U, Cmd::Ungroup),
@@ -80,6 +85,7 @@ const KEYS: [(Modifiers, Key, Cmd); 29] = [
     (Modifiers::NONE, Key::Escape, Cmd::Escape),
     (Modifiers::NONE, Key::Delete, Cmd::Delete),
     (Modifiers::NONE, Key::F3, Cmd::Snaps),
+    (Modifiers::NONE, Key::F5, Cmd::Preview),
     (Modifiers::NONE, Key::B, Cmd::Node(NodeAct::Break)),
     (Modifiers::COMMAND, Key::Home, Cmd::Order(Order::Back)),
     (Modifiers::COMMAND, Key::PageUp, Cmd::Order(Order::Down)),
@@ -112,8 +118,12 @@ pub enum Slot {
     Parts,
     Repair,
     Nest,
+    /// Шрифти й контури тексту.
+    Text,
     /// Відступ, різ, дії над контурами.
     Cut,
+    /// Шлях променя.
+    Route,
 }
 
 pub struct Question {
@@ -198,11 +208,15 @@ pub struct App {
     pub error: Option<String>,
     pub cursor: Option<Pt>,
     pub props: Props,
+    pub preview: Preview,
+    /// Котру сторінку PDF відкрити.
+    pub pages: Option<Pages>,
     pub clip: Clip,
     pub nesting: Nesting,
     pub cutting: Cutting,
     pub machines: Machines,
     pub materials: Materials,
+    pub textbox: TextBox,
     pub jobs: Jobs,
     /// Висота вмісту панелі властивостей у попередньому кадрі.
     pub picked_height: f32,
@@ -220,12 +234,12 @@ pub struct App {
     script: Option<crate::script::Script>,
 }
 
-fn read(path: &Path) -> Result<Import, String> {
+fn load(path: &Path) -> Result<Vec<u8>, String> {
     let fail = |e: std::io::Error| format!("Не вдалося відкрити «{}»: {e}", file_name(path));
     if std::fs::metadata(path).map_err(fail)?.len() > MAX_FILE {
         return Err("Файл більший за 1 ГБ.".into());
     }
-    read_any(path, std::fs::read(path).map_err(fail)?)
+    std::fs::read(path).map_err(fail)
 }
 
 impl App {
@@ -244,11 +258,14 @@ impl App {
             error: None,
             cursor: None,
             props: Props::default(),
+            preview: Preview::default(),
+            pages: None,
             clip: Clip::default(),
             nesting: Nesting::default(),
             cutting: Cutting::default(),
             machines: Machines::default(),
             materials: Materials::default(),
+            textbox: TextBox::default(),
             jobs: Jobs::default(),
             picked_height: 250.0,
             settings: None,
@@ -284,12 +301,23 @@ impl App {
         self.running.first().map(|r| r.1.as_str())
     }
     fn dialog_open(&self) -> bool {
-        self.question.is_some() || self.ask.is_some() || self.fix.is_some() || self.error.is_some() || self.machines.open() || self.materials.open()
+        self.question.is_some()
+            || self.ask.is_some()
+            || self.fix.is_some()
+            || self.error.is_some()
+            || self.machines.open()
+            || self.materials.open()
+            || self.preview.recording.is_some()
+            || self.pages.is_some()
+            || self.textbox.open()
     }
 
     /// ask — перепитати одиниці, навіть якщо у файлі вони вказані.
     fn load(&mut self, ctx: &egui::Context, path: PathBuf, ask: bool) {
-        self.background(ctx, Slot::File, format!("Читаю «{}»…", file_name(&path)), move || Event::Read { result: read(&path), path, ask });
+        self.background(ctx, Slot::File, format!("Читаю «{}»…", file_name(&path)), move || {
+            let bytes = load(&path);
+            pages::read(path, ask, bytes)
+        });
     }
 
     /// Піти від поточного креслення: спершу спитати про незбережене.
@@ -327,7 +355,7 @@ impl App {
         let to = o.suggested();
         let mut dialog = rfd::AsyncFileDialog::new().set_title("Зберегти креслення").set_file_name(file_name(&to));
         // свій формат — першим; справжній вибір — розширення, яке впише людина
-        for f in [o.format].into_iter().chain(Format::ALL.into_iter().filter(|f| *f != o.format)) {
+        for f in [o.format].into_iter().chain(Format::WRITE.into_iter().filter(|f| *f != o.format)) {
             dialog = dialog.add_filter(f.name(), &endings(f.extensions()));
         }
         if let Some(dir) = to.parent().and_then(|d| std::path::absolute(d).ok()) {
@@ -341,7 +369,7 @@ impl App {
         let file = o.to_write();
         // верстат іде за порядком об'єктів у файлі, тож номери черги мають діяти й без «Впорядкувати»
         let file = by_turn(&file, &(0..file.objects.len()).collect::<Vec<_>>(), &self.jobs.turns(&file)).doc;
-        let (doc, format) = (o.doc().clone(), Format::from_path(&path).unwrap_or(o.format));
+        let (doc, format) = (o.doc().clone(), Format::for_writing(&path).unwrap_or(o.format));
         self.writing = true;
         self.background(ctx, Slot::File, format!("Готую «{}»…", file_name(&path)), move || Event::Written { result: format.write(&file), path, doc });
     }
@@ -397,6 +425,8 @@ impl App {
             (Cmd::Snaps, _) => self.canvas.set.snaps = !self.canvas.set.snaps,
             (Cmd::All, Some(o)) => o.select_all(),
             (Cmd::Fit, Some(o)) => o.view = None,
+            (Cmd::Preview, Some(_)) => self.toggle_preview(),
+            (Cmd::Escape, Some(_)) if self.preview.on => self.toggle_preview(),
             (Cmd::Escape, o) => {
                 if !self.canvas.cancel() {
                     match o {
@@ -451,9 +481,9 @@ impl App {
                 if !named {
                     path.as_mut_os_string().push(format!(".{}", o.format.extensions()[0]));
                 }
-                if Format::from_path(&path).is_none() {
+                if Format::for_writing(&path).is_none() {
                     self.stay();
-                    self.error = Some(format!("Невідомий формат файла «{}». Допишіть до назви .dxf, .svg або .plt.", file_name(&path)));
+                    self.error = Some(format!("У файл «{}» Rizak не записує. Змініть розширення на .dxf, .svg або .plt.", file_name(&path)));
                     return;
                 }
                 let ours = o.saved_to.as_ref().is_some_and(|s| same_file(s, &path));
@@ -572,7 +602,11 @@ impl App {
         }
         // Esc знімає фокус ще до кадру, тому зважаємо й на попередній: він має закрити поле, а не скинути вибір
         let typing = ctx.egui_wants_keyboard_input() || self.typing;
-        if let Some(o) = self.opened.as_mut().filter(|_| calm && !typing) {
+        let watching = self.preview.on;
+        if watching && calm && !typing && !egui::Popup::is_any_open(&ctx) {
+            self.preview_keys(&ctx);
+        }
+        if let Some(o) = self.opened.as_mut().filter(|_| calm && !typing && !watching) {
             self.canvas.keys(&ctx, o, self.tool);
         }
         // Esc та інші клавіші відкритого списку чи меню належать йому
@@ -582,19 +616,30 @@ impl App {
         let bar = Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(8, 6));
         egui::Panel::top("toolbar").frame(bar).show(ui, |ui| cmd = self.toolbar(ui).or(cmd));
         egui::Panel::bottom("status").frame(bar.inner_margin(egui::Margin::symmetric(12, 5))).show(ui, |ui| self.status(ui));
+        if watching {
+            egui::Panel::bottom("preview").frame(bar.inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| self.preview_bar(ui));
+        }
         if self.opened.is_some() {
-            egui::Panel::left("tools").frame(bar.inner_margin(6)).resizable(false).exact_size(46.0).show(ui, |ui| cmd = self.tools(ui).or(cmd));
+            egui::Panel::left("tools").frame(bar.inner_margin(6)).resizable(false).exact_size(46.0).show(ui, |ui| {
+                ui.add_enabled_ui(!watching, |ui| cmd = self.tools(ui).or(cmd));
+            });
             egui::Panel::right("side").frame(bar.inner_margin(0)).default_size(330.0).size_range(270.0..=520.0).show(ui, |ui| cmd = self.side(ui).or(cmd));
         }
-        if let Some(c) = cmd {
+        // у перегляді креслення не правлять: невидима зміна пішла б у різ
+        if let Some(c) = cmd.filter(|c| !watching || matches!(c, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::Fit | Cmd::Preview | Cmd::Escape)) {
             self.run(&ctx, c);
         }
+        self.refresh_route(&ctx);
         self.refresh(&ctx);
         self.watch_nest();
         egui::CentralPanel::no_frame().show(ui, |ui| match &mut self.opened {
+            Some(_) if self.preview.on => self.preview_canvas(ui),
             Some(o) => {
                 let (cursor, resp) = self.canvas.show(ui, o, self.tool, self.tab.info().overlay);
                 self.cursor = cursor;
+                if let Some(at) = self.canvas.text_at.take() {
+                    self.textbox.start(at);
+                }
                 let mut picked = None;
                 if self.canvas.draft.points.is_empty() {
                     resp.context_menu(|ui| picked = self.menu(ui));
@@ -675,6 +720,8 @@ impl eframe::App for App {
 
     #[cfg(debug_assertions)]
     fn raw_input_hook(&mut self, _: &egui::Context, input: &mut egui::RawInput) {
+        // без фокуса вікна поля не беруть тексту, а знімок робимо й у тлі
+        input.focused |= self.script.is_some();
         input.events.extend(self.script.as_mut().and_then(|s| s.input.pop_front()));
     }
 }
@@ -684,6 +731,10 @@ mod tests {
     use super::*;
     use crate::opened::tests::opened;
     use crate::testing::{CTRL, CTRL_SHIFT, Window};
+
+    fn read(path: &Path) -> Result<Import, String> {
+        rizak_formats::read_any(path, load(path)?)
+    }
 
     #[test]
     fn cyrillic_has_no_logical_key() {

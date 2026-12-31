@@ -8,8 +8,10 @@ use crate::text::{PARTS, count, num};
 use crate::theme;
 use eframe::egui::{self, Button, ComboBox, Grid, RichText, ScrollArea};
 use rizak_core::{
-    BoolOp, Bounds, Document, HatchOptions, KerfStats, Layer, Object, OffsetOptions, Parts, Pt, boolean, cut_order_by, hatch, idle_travel, kerf, offset, pt, remove, split_parts,
+    BoolOp, Bounds, Document, HatchOptions, KerfStats, Layer, Object, OffsetOptions, Parts, Pt, Shape, boolean, cut_order_by, hatch, holes_after_outline, idle_travel, kerf,
+    offset, pt, remove, split_parts,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 
 const CONTOURS: [&str; 3] = ["контур", "контури", "контурів"];
@@ -18,6 +20,8 @@ const LINES: [&str; 3] = ["лінія", "лінії", "ліній"];
 const TOL: f64 = 0.01;
 /// Звідки верстат починає: лівий нижній кут поля.
 const HOME: Pt = pt(0.0, 0.0);
+/// Ближчі лінії заливки, мм, — та сама лінія; удесятеро менше за найменший крок.
+const SAME: f64 = 1e-3;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Side {
@@ -193,7 +197,7 @@ impl App {
         let Some(o) = &self.opened else { return };
         let (sel, options) = (o.selected.clone(), f.clone());
         // лінії гравіюють, хоч би який шар був активним: на шарі різу вони порізали б деталь
-        let layer = o.doc().layers.iter().position(|l| self.jobs.of(l.color) == Job::Engrave);
+        let layer = o.doc().layers.iter().zip(&o.visible).position(|(l, on)| *on && self.jobs.of(l.color) == Job::Engrave);
         if self.primary(ui, "Залити вибране", !self.runs(Slot::Cut) && !sel.is_empty()) {
             self.derive(&ui.ctx().clone(), "Заливаю…", move |doc| filled(doc, &sel, layer, &options));
         }
@@ -222,22 +226,44 @@ impl App {
         let ids: Vec<usize> = if picked { o.selected.clone() } else { o.scene.layers.iter().zip(&o.visible).filter(|l| *l.1).flat_map(|l| l.0.iter().copied()).collect() };
         let name = if picked { "Впорядкувати вибране" } else { "Впорядкувати все" };
         if self.primary(ui, name, !self.runs(Slot::Cut) && !ids.is_empty()) {
-            let turns = self.jobs.turns(o.doc());
-            self.derive(&ui.ctx().clone(), "Шукаю порядок різання…", move |doc| in_cut_order(doc, &ids, &turns, picked));
+            let job = |l: &Layer| self.jobs.of(l.color);
+            let layers = &o.doc().layers;
+            let queue = Queue {
+                turns: self.jobs.turns(o.doc()),
+                fill: layers.iter().map(|l| job(l) == Job::Engrave).collect(),
+                // колір без роботи теж може бути отвором, про який забули
+                cuts: layers.iter().zip(&o.visible).map(|(l, on)| *on && matches!(job(l), Job::Cut | Job::None)).collect(),
+            };
+            self.derive(&ui.ctx().clone(), "Шукаю порядок різання…", move |doc| in_cut_order(doc, &ids, &queue, picked));
         }
     }
 }
 
+/// Що порядок різання має знати про кожен шар.
+struct Queue {
+    turns: Vec<u32>,
+    /// Гравіюють: тут шукаємо заливку.
+    fill: Vec<bool>,
+    /// Видимі, на яких можуть бути контури й отвори.
+    cuts: Vec<bool>,
+}
+
 /// keep — лишити впорядковане вибраним.
-fn in_cut_order(doc: &Document, ids: &[usize], turns: &[u32], keep: bool) -> Made {
-    let e = cut_order_by(doc, ids, HOME, turns)?;
+fn in_cut_order(doc: &Document, ids: &[usize], q: &Queue, keep: bool) -> Made {
+    let e = cut_order_by(doc, ids, HOME, &q.turns, &q.fill)?;
     let mm = |d: f64| num(d.round());
     let line = if e.doc == *doc {
         format!("Порядок уже такий. Холостий хід — {} мм", mm(idle_travel(doc, ids, HOME)))
     } else {
         format!("Холостий хід: було {} мм, стало {} мм", mm(idle_travel(doc, ids, HOME)), mm(idle_travel(&e.doc, &e.sel, HOME)))
     };
-    Ok((e.doc, if keep { e.sel } else { vec![] }, vec![(line, false)]))
+    let mut lines = vec![(line, false)];
+    // черга діє на весь файл, тож і перевіряємо все креслення, а не лише вибране
+    let late = holes_after_outline(&e.doc, &q.turns, &q.cuts);
+    if late > 0 {
+        lines.push((format!("Контур раніше за отвори: {}. Змініть чергу", count(late, PARTS)), true));
+    }
+    Ok((e.doc, if keep { e.sel } else { vec![] }, lines))
 }
 
 fn remarks(lines: &mut Vec<Line>, approximated: usize, skipped: usize) {
@@ -289,11 +315,19 @@ fn filled(doc: &Document, sel: &[usize], layer: Option<usize>, o: &HatchOptions)
         new.layers.push(Layer { name, color: ENGRAVE, visible: true });
         new.layers.len() - 1
     });
-    let made = hatch(&new, sel, layer, o)?;
+    let mut made = hatch(&new, sel, layer, o)?;
     if made.objects.is_empty() {
         return Err("Серед вибраного немає замкнених контурів, які можна залити.".into());
     }
+    let all = made.objects.len();
+    drop_drawn(doc, layer, &mut made.objects);
+    if made.objects.is_empty() {
+        return Ok((doc.clone(), sel.to_vec(), vec![("Уже залито".into(), false)]));
+    }
     let mut lines = vec![(format!("Заливка: {}", count(made.objects.len(), LINES)), false)];
+    if made.objects.len() < all {
+        lines.push((format!("Уже були: {}", count(all - made.objects.len(), LINES)), false));
+    }
     if made.open > 0 {
         lines.push((format!("Незамкнені не залито: {}", made.open), true));
     }
@@ -301,6 +335,22 @@ fn filled(doc: &Document, sel: &[usize], layer: Option<usize>, o: &HatchOptions)
     new.objects.extend(made.objects);
     let sel = (doc.objects.len()..new.objects.len()).collect();
     Ok((new, sel, lines))
+}
+
+/// Прибирає з lines ті, що вже є на шарі layer: удруге тим самим місцем промінь пропалив би глибше.
+fn drop_drawn(doc: &Document, layer: usize, lines: &mut Vec<Object>) {
+    let ends = |o: &Object| if let Shape::Line { a, b } = o.shape { Some((a, b)) } else { None };
+    // шукаємо за серединою: вона не залежить від напрямку лінії
+    let cell = |(a, b): (Pt, Pt)| (((a.x + b.x) / 2.0 / SAME).round() as i64, ((a.y + b.y) / 2.0 / SAME).round() as i64);
+    let mut drawn: HashMap<_, Vec<_>> = HashMap::new();
+    doc.objects.iter().filter(|o| o.layer == layer).filter_map(ends).for_each(|l| drawn.entry(cell(l)).or_default().push(l));
+    let near = |(a, b): (Pt, Pt), (c, d): (Pt, Pt)| a.dist(c).max(b.dist(d)).min(a.dist(d).max(b.dist(c))) < SAME;
+    lines.retain(|o| {
+        let Some(line) = ends(o) else { return true };
+        let (x, y) = cell(line);
+        let mut around = (x - 1..=x + 1).flat_map(|x| (y - 1..=y + 1).map(move |y| (x, y)));
+        !around.any(|k| drawn.get(&k).is_some_and(|l| l.iter().any(|l| near(*l, line))))
+    });
 }
 
 /// Замкнені фігури серед вибраного, від найбільшої. Кілька деталей — кожна з отворами; одна деталь — її контур
@@ -374,7 +424,7 @@ fn widen(doc: &Document, parts: &Parts, width: f64) -> Made {
     let tied = |i: &usize| !doc.objects[*i].groups.is_empty();
     let rings: Vec<&Vec<usize>> = parts.parts.iter().flat_map(|p| [&p.outline].into_iter().chain(&p.holes)).collect();
     let lone = (0..doc.objects.len()).filter(tied).count() - rings.iter().flat_map(|r| r.iter()).filter(|i| tied(i)).count();
-    let least = lone + rings.iter().filter(|r| r.iter().any(|i| tied(i))).count();
+    let least = lone + rings.iter().filter(|r| r.iter().any(&tied)).count();
     if new.objects.iter().filter(|o| !o.groups.is_empty()).count() + vanished + duplicates < least {
         lines.push(("Зміщені контури вийшли з груп: згрупуйте їх ще раз у вкладці «Деталі»".into(), true));
     }

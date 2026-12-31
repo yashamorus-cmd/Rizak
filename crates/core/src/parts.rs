@@ -63,43 +63,82 @@ fn holds(r: &Ring, line: &[Pt], b: Bounds) -> bool {
     r.bounds.contains(b.min, 1e-6) && r.bounds.contains(b.max, 1e-6) && 2 * probe.iter().filter(|p| inside(&r.poly, **p)).count() > probe.len()
 }
 
-/// Групує зовнішні контури з їхніми отворами. Шари, де use_layer = false (рамка аркуша, розміри), не враховує.
-pub fn split_parts(doc: &Document, use_layer: &[bool]) -> Parts {
-    let off: Vec<bool> = doc.objects.iter().map(|o| !use_layer.get(o.layer).copied().unwrap_or(true)).collect();
-    let mut skip = off.clone();
-    duplicates(doc).into_iter().for_each(|(i, _)| skip[i] = true);
-    let mut taken = off;
-    let mut rings: Vec<Ring> = vec![];
-    for c in contours(doc, &skip).into_iter().filter(|c| c.closed) {
-        let objects: Vec<_> = c.parts.iter().map(|p| p.0).collect();
-        // у величезних кіл 0,01 мм — це тисячі точок, тож точність відносна
-        let size = objects.iter().filter_map(|&i| doc.objects[i].shape.bounds()).map(|b| b.width().max(b.height())).fold(0.0, f64::max);
-        let poly = outline(doc, &c, (size * 1e-5).max(0.01));
-        let area = area(&poly);
-        if let Some(bounds) = Bounds::of(poly.iter().copied()).filter(|_| area > 1e-6) {
-            objects.iter().for_each(|&i| taken[i] = true);
-            rings.push(Ring { layer: doc.objects[objects[0]].layer, objects, poly, bounds, area });
+/// Замкнені контури й хто в кому.
+struct Nest {
+    rings: Vec<Ring>,
+    cover: Cover,
+    tests: Cell<usize>,
+}
+
+impl Nest {
+    /// skip — об'єкти, яких не враховувати.
+    fn new(doc: &Document, skip: &[bool]) -> Nest {
+        let mut rings: Vec<Ring> = vec![];
+        for c in contours(doc, skip).into_iter().filter(|c| c.closed) {
+            let objects: Vec<_> = c.parts.iter().map(|p| p.0).collect();
+            // у величезних кіл 0,01 мм — це тисячі точок, тож точність відносна
+            let size = objects.iter().filter_map(|&i| doc.objects[i].shape.bounds()).map(|b| b.width().max(b.height())).fold(0.0, f64::max);
+            let poly = outline(doc, &c, (size * 1e-5).max(0.01));
+            let area = area(&poly);
+            if let Some(bounds) = Bounds::of(poly.iter().copied()).filter(|_| area > 1e-6) {
+                rings.push(Ring { layer: doc.objects[objects[0]].layer, objects, poly, bounds, area });
+            }
         }
+        let mut cover = Cover::default();
+        rings.iter().enumerate().for_each(|(i, r)| cover.add(r.bounds, i));
+        Nest { rings, cover, tests: Cell::new(0) }
     }
-    let rings = &rings;
-    let mut cover = Cover::default();
-    rings.iter().enumerate().for_each(|(i, r)| cover.add(r.bounds, i));
-    // хто охоплює лінію, від найменшого до найбільшого
-    let tests = Cell::new(0);
-    let held = |k: usize, line: &[Pt], b: Bounds| {
-        tests.set(tests.get() + 200 + line.len().min(9) * rings[k].poly.len());
-        tests.get() < MAX_TESTS && holds(&rings[k], line, b)
-    };
-    let around = |line: &[Pt], b: Bounds, own: Option<usize>| -> Vec<u32> {
-        let mut v: Vec<_> = cover
+    fn holds(&self, k: usize, line: &[Pt], b: Bounds) -> bool {
+        self.tests.set(self.tests.get() + 200 + line.len().min(9) * self.rings[k].poly.len());
+        self.tests.get() < MAX_TESTS && holds(&self.rings[k], line, b)
+    }
+    /// Хто охоплює лінію, від найменшого до найбільшого. own — номер кільця, якщо лінія — це воно саме.
+    fn around(&self, line: &[Pt], b: Bounds, own: Option<usize>) -> Vec<u32> {
+        let rings = &self.rings;
+        let mut v: Vec<_> = self
+            .cover
             .at(line[0])
-            .filter(|&k| own.is_none_or(|i| k != i && (rings[k].area, k) > (rings[i].area, i)) && rings[k].bounds.contains(b.min, 1e-6) && held(k, line, b))
+            .filter(|&k| own.is_none_or(|i| k != i && (rings[k].area, k) > (rings[i].area, i)) && rings[k].bounds.contains(b.min, 1e-6) && self.holds(k, line, b))
             .map(|k| k as u32)
             .collect();
         v.sort_by(|a, b| rings[*a as usize].area.total_cmp(&rings[*b as usize].area));
         v
-    };
-    let outer: Vec<Vec<u32>> = rings.iter().enumerate().map(|(i, r)| around(&r.poly, r.bounds, Some(i))).collect();
+    }
+    /// Хто охоплює незамкнену фігуру.
+    fn around_object(&self, doc: &Document, i: usize) -> Vec<u32> {
+        let line = doc.objects[i].shape.flatten(0.1);
+        doc.objects[i].shape.bounds().filter(|_| line.len() > 1).map_or(vec![], |b| self.around(&line, b, None))
+    }
+}
+
+/// Скільки контурів від'єднаються раніше, ніж зроблено все в них, на будь-якій глибині.
+/// Об'єкти стоять у порядку різання; through — чи ріже об'єкт наскрізь.
+pub(crate) fn early(doc: &Document, through: &[bool]) -> usize {
+    let mut skip = vec![false; doc.objects.len()];
+    duplicates(doc).into_iter().for_each(|(i, _)| skip[i] = true);
+    let nest = Nest::new(doc, &skip);
+    let done = |r: &Ring| r.objects.iter().copied().max().unwrap_or(0);
+    let mut last = vec![0; nest.rings.len()];
+    let mut note = |around: Vec<u32>, at: usize| around.into_iter().for_each(|k| last[k as usize] = at.max(last[k as usize]));
+    for (i, r) in nest.rings.iter().enumerate() {
+        note(nest.around(&r.poly, r.bounds, Some(i)), done(r));
+        r.objects.iter().for_each(|&o| skip[o] = true);
+    }
+    for i in (0..skip.len()).filter(|&i| !skip[i]) {
+        note(nest.around_object(doc, i), i);
+    }
+    nest.rings.iter().zip(last).filter(|(r, last)| *last > done(r) && r.objects.iter().all(|&o| through[o])).count()
+}
+
+/// Групує зовнішні контури з їхніми отворами. Шари, де use_layer = false (рамка аркуша, розміри), не враховує.
+pub fn split_parts(doc: &Document, use_layer: &[bool]) -> Parts {
+    let mut taken: Vec<bool> = doc.objects.iter().map(|o| !use_layer.get(o.layer).copied().unwrap_or(true)).collect();
+    let mut skip = taken.clone();
+    duplicates(doc).into_iter().for_each(|(i, _)| skip[i] = true);
+    let nest = Nest::new(doc, &skip);
+    let rings = &nest.rings;
+    rings.iter().flat_map(|r| &r.objects).for_each(|&i| taken[i] = true);
+    let outer: Vec<Vec<u32>> = rings.iter().enumerate().map(|(i, r)| nest.around(&r.poly, r.bounds, Some(i))).collect();
     // шар різу — той, на якому найбільший контур; на ньому контури чергуються: деталь, отвір, деталь в отворі…
     let same_layer = |i: usize| outer[i].iter().map(|&k| k as usize).filter(move |&k| rings[k].layer == rings[i].layer);
     let cuts = |i: usize| outer[i].last().is_none_or(|&top| rings[top as usize].layer == rings[i].layer);
@@ -120,8 +159,7 @@ pub fn split_parts(doc: &Document, use_layer: &[bool]) -> Parts {
         if cuts(i) { home.holes.push(rings[i].objects.clone()) } else { home.inner.extend(&rings[i].objects) }
     }
     for i in (0..doc.objects.len()).filter(|&i| !taken[i]) {
-        let line = doc.objects[i].shape.flatten(0.1);
-        let home = doc.objects[i].shape.bounds().filter(|_| line.len() > 1).and_then(|b| around(&line, b, None).iter().find_map(|&k| number.get(&(k as usize)).copied()));
+        let home = nest.around_object(doc, i).iter().find_map(|&k| number.get(&(k as usize)).copied());
         // дубль зовнішнього контуру теж належить деталі, хоч і лежить на її межі
         match home {
             Some(n) => out.parts[n].inner.push(i),

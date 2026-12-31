@@ -1,5 +1,5 @@
 //! Один вхід для всіх форматів: інтерфейсу не треба знати, як кожен читається.
-use crate::{Import, Level, dxf_layer_renames, read_dxf, read_plt, read_svg, write_dxf, write_plt, write_svg_report};
+use crate::{Import, Level, dxf_layer_renames, looks_like_pdf, read_dxf, read_pdf, read_plt, read_svg, write_dxf, write_plt, write_svg_report};
 use rizak_core::{Document, Shape};
 use std::path::Path;
 
@@ -8,6 +8,8 @@ pub enum Format {
     Dxf,
     Svg,
     Plt,
+    /// Лише читається.
+    Pdf,
 }
 
 /// Записаний файл і те, що в ньому вийшло не так, як у документі. Показати людині.
@@ -21,13 +23,17 @@ pub struct Written {
 const PLT_TOL: f64 = 0.01;
 
 impl Format {
-    pub const ALL: [Format; 3] = [Format::Dxf, Format::Svg, Format::Plt];
+    /// Усі, які читаємо.
+    pub const ALL: [Format; 4] = [Format::Dxf, Format::Svg, Format::Plt, Format::Pdf];
+    /// Ті, у які ще й записуємо.
+    pub const WRITE: [Format; 3] = [Format::Dxf, Format::Svg, Format::Plt];
 
     pub fn name(self) -> &'static str {
         match self {
             Format::Dxf => "DXF",
             Format::Svg => "SVG",
             Format::Plt => "PLT (HPGL)",
+            Format::Pdf => "PDF",
         }
     }
     /// Розширення файлів; перше — те, з яким зберігаємо.
@@ -36,14 +42,27 @@ impl Format {
             Format::Dxf => &["dxf"],
             Format::Svg => &["svg"],
             Format::Plt => &["plt", "hpgl", "hpg"],
+            // Illustrator зазвичай зберігає .ai як PDF
+            Format::Pdf => &["pdf", "ai"],
         }
     }
     pub fn from_path(path: &Path) -> Option<Format> {
         let ext = path.extension()?.to_str()?.to_lowercase();
         Format::ALL.into_iter().find(|f| f.extensions().contains(&ext.as_str()))
     }
+    /// Формат, у який можна записати файл із такою назвою.
+    pub fn for_writing(path: &Path) -> Option<Format> {
+        Format::from_path(path).filter(|f| Format::WRITE.contains(f))
+    }
+    /// За розширенням, а якщо воно незнайоме — за вмістом.
+    pub fn of(path: &Path, bytes: &[u8]) -> Format {
+        Format::from_path(path).unwrap_or_else(|| Format::guess(bytes))
+    }
     /// За вмістом — для файлів без розширення чи з чужим.
     pub fn guess(bytes: &[u8]) -> Format {
+        if looks_like_pdf(bytes) {
+            return Format::Pdf;
+        }
         let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_lowercase();
         if head.contains("<svg") || head.trim_start().starts_with("<?xml") {
             Format::Svg
@@ -59,6 +78,7 @@ impl Format {
             Format::Dxf => read_dxf(bytes),
             Format::Svg => read_svg(bytes),
             Format::Plt => read_plt(bytes),
+            Format::Pdf => read_pdf(bytes),
         }
     }
 
@@ -88,11 +108,12 @@ impl Format {
                 }
                 Ok(Written { bytes: write_plt(doc, PLT_TOL)?, notes })
             }
+            Format::Pdf => Err("У PDF Rizak не записує. Збережіть як DXF.".into()),
         }
     }
 }
 
-/// Читає файл за розширенням, а якщо воно незнайоме — за вмістом.
+/// Читає файл будь-якого формату; з PDF — першу сторінку.
 pub fn read_any(path: &Path, bytes: Vec<u8>) -> Result<Import, String> {
-    Format::from_path(path).unwrap_or_else(|| Format::guess(&bytes)).read(bytes)
+    Format::of(path, &bytes).read(bytes)
 }

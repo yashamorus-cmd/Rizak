@@ -11,6 +11,8 @@ license = "GPL-3.0-or-later"
 [workspace.dependencies]
 rizak-core = { path = "crates/core" }
 rizak-formats = { path = "crates/formats" }
+rizak-rd = { path = "crates/rd" }
+rizak-text = { path = "crates/text" }
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -9,6 +9,7 @@ mod desk;
 mod dialogs;
 #[cfg(test)]
 mod draw_tests;
+mod export;
 mod gpu;
 mod icons;
 mod jobs;
@@ -19,9 +20,11 @@ mod nesting;
 #[cfg(test)]
 mod node_tests;
 mod opened;
+mod pages;
 #[cfg(test)]
 mod panel_tests;
 mod panels;
+mod preview;
 mod props;
 mod scene;
 #[cfg(debug_assertions)]
@@ -30,6 +33,7 @@ mod tabs;
 #[cfg(test)]
 mod testing;
 mod text;
+mod textbox;
 mod theme;
 mod tools;
 

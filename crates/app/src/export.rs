@@ -1,0 +1,237 @@
+//! Запис файла станка .rd. Перед записом людина бачить, що саме робитиме кожен колір.
+use crate::app::{App, Event, Slot};
+use crate::dialogs::modal;
+use crate::panels::swatch;
+use crate::preview::Route;
+use crate::text::{file_name, size};
+use crate::theme;
+use eframe::egui::{self, Grid, ScrollArea};
+use rizak_formats::save_atomic;
+use rizak_rd::{Options, write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+const EXTENSION: &str = "rd";
+const LIST_HEIGHT: f32 = 240.0;
+
+/// Файл станка має свою назву: креслення він не замінює.
+fn target(mut path: PathBuf) -> Result<PathBuf, String> {
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION)) {
+        return Ok(path);
+    }
+    path.as_mut_os_string().push(format!(".{EXTENSION}"));
+    // про дописане нами розширення діалог не питав, тож могли влучити в чужий файл
+    if path.exists() { Err(format!("«{}» уже існує. Виберіть іншу назву.", file_name(&path))) } else { Ok(path) }
+}
+
+impl App {
+    /// Таблиця перед записом.
+    pub fn ask_record(&mut self, ctx: &egui::Context) {
+        let Some(route) = self.preview.recording.clone() else { return };
+        // поки вікно відкрите, креслення могло змінитися
+        if !self.confirmed(&route) {
+            self.preview.recording = None;
+            return;
+        }
+        let left = self.left_out();
+        let (answer, close) = modal(ctx, "record", "Файл станка .rd (проба)", |ui| {
+            let p = theme::of(ui);
+            ui.label(format!("Матеріал: {}", self.materials.name()));
+            ScrollArea::vertical().max_height(LIST_HEIGHT).show(ui, |ui| {
+                self.stages(ui, &route);
+                if !left.is_empty() {
+                    ui.colored_label(p.bad, "Не піде у файл:");
+                    Grid::new("left out").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                        for (color, why, n) in &left {
+                            ui.horizontal(|ui| {
+                                swatch(ui, p.layer(*color));
+                                ui.label(why);
+                            });
+                            ui.label(n.to_string());
+                            ui.end_row();
+                        }
+                    });
+                }
+            });
+            if route.task.early > 0 {
+                ui.colored_label(p.bad, format!("Контур раніше за отвір: {}", route.task.early));
+            }
+            if route.task.doubled > 0 {
+                ui.colored_label(p.bad, format!("Дублів: {} — там пропалить глибше", route.task.doubled));
+            }
+            let b = route.task.bounds;
+            // файл відлічує від голови, а не від нуля поля, тож межі креслення від краю не вбережуть
+            ui.label(format!("Поставте голову в лівий верхній кут роботи. Від неї треба {} праворуч і вниз.", size(b.width(), b.height())));
+            ui.colored_label(p.bad, "На станку цей файл ще не перевірено. Спершу — рамка й запуск із вимкненим лазером, рука на кнопці зупинки.");
+            ui.horizontal(|ui| {
+                let yes = self.primary(ui, "Записати…", true);
+                (ui.button("Скасувати").clicked() || yes).then_some(yes)
+            })
+            .inner
+        });
+        if answer.is_some() || close {
+            self.preview.recording = None;
+        }
+        if answer == Some(true) {
+            self.pick_record(ctx, route);
+        }
+    }
+
+    /// Колір → робота → режим, у порядку різання.
+    fn stages(&self, ui: &mut egui::Ui, route: &Route) {
+        let (p, Some(o)) = (theme::of(ui), &self.opened) else { return };
+        Grid::new("record").num_columns(3).spacing([16.0, 8.0]).show(ui, |ui| {
+            for s in &route.task.stages {
+                // кілька кольорів з однаковим режимом і чергою — один етап
+                for color in s.layers.iter().map(|&l| o.doc().layers[l].color) {
+                    let job = self.jobs.of(color);
+                    ui.horizontal(|ui| {
+                        swatch(ui, p.layer(color));
+                        ui.label(job.name());
+                    });
+                    if let Some(m) = &s.mode {
+                        ui.label(self.materials.mode(job).map(|m| m.short()).unwrap_or_default());
+                        ui.label(if m.air == Some(true) { "обдув" } else { "без обдуву" });
+                    }
+                    ui.end_row();
+                }
+            }
+        });
+    }
+
+    /// Чи це той самий шлях, який людина бачила, і чи його ще можна писати.
+    fn confirmed(&self, route: &Arc<Route>) -> bool {
+        self.trouble().is_none() && self.drawn().is_some_and(|now| Arc::ptr_eq(&now, route))
+    }
+
+    fn pick_record(&mut self, ctx: &egui::Context, route: Arc<Route>) {
+        let Some(o) = self.opened.as_ref().filter(|_| !self.runs(Slot::File)) else { return };
+        let to = o.suggested();
+        let name = o.path.as_ref().unwrap_or(&to).file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let mut dialog = rfd::AsyncFileDialog::new().set_title("Записати файл станка").set_file_name(format!("{name}.{EXTENSION}")).add_filter("Файл станка (.rd)", &[EXTENSION]);
+        if let Some(dir) = to.parent().and_then(|d| std::path::absolute(d).ok()) {
+            dialog = dialog.set_directory(dir);
+        }
+        let dialog = dialog.save_file();
+        let ctx2 = ctx.clone();
+        self.background(ctx, Slot::File, "Вибір файла…", move || {
+            let path = pollster::block_on(dialog).map(|f| f.path().to_owned());
+            Event::Done(Box::new(move |app| {
+                if let Some(path) = path {
+                    app.record(&ctx2, &path, route);
+                }
+            }))
+        });
+    }
+
+    /// Записує підтверджений шлях. Креслення лишається незбереженим, якщо було таким.
+    pub fn record(&mut self, ctx: &egui::Context, path: &Path, route: Arc<Route>) {
+        // поки вибирали файл, могли змінити матеріал чи черги
+        if !self.confirmed(&route) {
+            self.error = Some("Креслення чи режими змінилися. Перевірте шлях і запишіть ще раз.".into());
+            return;
+        }
+        let path = match target(path.to_owned()) {
+            Ok(p) => p,
+            Err(e) => return self.error = Some(e),
+        };
+        let layers = self.opened.as_ref().map(|o| o.doc().layers.clone()).unwrap_or_default();
+        self.background(ctx, Slot::File, format!("Записую «{}»…", file_name(&path)), move || {
+            let colors: Vec<[u8; 3]> = route.task.stages.iter().map(|s| layers[s.layers[0]].color).collect();
+            let result = write(&route.task, &colors, &Options::default()).and_then(|bytes| save_atomic(&path, &bytes));
+            Event::Done(Box::new(move |app| match result {
+                Ok(()) => app.preview.saved = Some(file_name(&path)),
+                Err(e) => app.error = Some(format!("Не вдалося записати «{}»: {e}", file_name(&path))),
+            }))
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::materials::Materials;
+    use crate::testing::{NONE, Window};
+    use eframe::egui::Key;
+    use rizak_core::{Shape, pt};
+    use rizak_rd::RdFile;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("rizak-rd-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+    fn window(material: &str) -> Window {
+        let mut w = Window::new();
+        w.opened().create(Shape::rect(pt(10.0, 10.0), pt(60.0, 60.0)).unwrap());
+        w.app.materials = Materials::parse(material);
+        w.key(NONE, Key::F5);
+        w.settle();
+        w
+    }
+
+    /// Те, що у вікні, — те й у файлі.
+    #[test]
+    fn square_reaches_the_file() {
+        let mut w = window("material=Проба\nown_material=60/20/1/min=40/air=on // // Проба\n");
+        assert_eq!(w.app.trouble(), None);
+        w.app.canvas.set.desk.show = false;
+        w.settle();
+        w.settle();
+        assert_eq!(w.app.trouble().as_deref(), Some("Увімкніть поле станка"));
+        w.app.canvas.set.desk.show = true;
+        w.settle();
+        w.settle();
+        w.press(".rd (проба)");
+        let route = w.app.preview.recording.take().unwrap();
+        let (dir, ctx) = (temp("square"), w.ctx.clone());
+        w.app.record(&ctx, &dir.join("квадрат"), route.clone());
+        w.settle();
+        assert_eq!((w.app.error.take(), w.app.preview.saved.as_deref()), (None, Some("квадрат.rd")));
+        let job = RdFile::parse(&std::fs::read(dir.join("квадрат.rd")).unwrap()).unwrap().job().unwrap();
+        assert_eq!(job.layers.len(), 1);
+        let far = job.moves.iter().fold((0.0f64, 0.0f64), |m, p| (m.0.max(p.to.x), m.1.max(p.to.y)));
+        assert_eq!(far, (50.0, 50.0));
+        // удруге дописана назва влучила б у вже наявний файл
+        w.app.record(&ctx, &dir.join("квадрат"), route.clone());
+        assert!(w.app.error.take().unwrap().contains("уже існує"));
+        // після підтвердження змінили режим: пишемо лише те, що бачила людина
+        w.app.materials = Materials::parse("material=Проба\nown_material=90/20/1/air=on // // Проба\n");
+        w.settle();
+        w.settle();
+        assert_eq!(w.app.trouble(), None);
+        w.app.record(&ctx, &dir.join("інший.rd"), route);
+        assert!(w.app.error.take().unwrap().contains("змінилися") && !dir.join("інший.rd").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_written_until_everything_is_set() {
+        for (material, why) in [
+            ("", "Виберіть матеріал"),
+            ("material=Проба\nown_material=// // // Проба\n", "Режим не вписано: Різати"),
+            ("material=Проба\nown_material=60/20/1 // // Проба\n", "Обдув не вказано: Різати"),
+        ] {
+            let mut w = window(material);
+            assert_eq!(w.app.trouble().as_deref(), Some(why));
+            w.press(".rd (проба)");
+            assert!(w.app.preview.recording.is_none());
+            let route = w.app.drawn().unwrap();
+            let (dir, ctx) = (temp("unset"), w.ctx.clone());
+            w.app.record(&ctx, &dir.join("a.rd"), route);
+            assert!(w.app.error.is_some() && !dir.join("a.rd").exists());
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn what_stays_out_is_named() {
+        let mut w = window("material=Проба\nown_material=60/20/1/air=on // // Проба\n");
+        assert!(w.app.left_out().is_empty(), "порожні шари не згадуємо");
+        let active = w.opened().active;
+        let color = w.doc().layers[active].color;
+        w.app.jobs.set_skipped(color, true);
+        let left = w.app.left_out();
+        assert!(left.len() == 1 && left[0].1.contains("без виводу") && left[0].2 == 1, "{left:?}");
+    }
+}

@@ -2,7 +2,7 @@
 use crate::desk::Desk;
 use crate::gpu::{Batch, Gpu, Look};
 use crate::opened::Opened;
-use crate::scene::{View, inside, touches};
+use crate::scene::{Mesh, View, inside, touches};
 use crate::text::{num, percent, size};
 use crate::theme::{self, PARTS, Palette};
 use crate::tools::{Change, Draft, Grab, Grip, NodeEdit, Setup, Snap, Tool, cut_off, every15, grid_node, slice};
@@ -48,6 +48,8 @@ pub struct Canvas {
     blade: Option<Pt>,
     /// Де опиниться наступна точка фігури.
     aim: Pt,
+    /// Куди клікнули інструментом «Текст».
+    pub text_at: Option<Pt>,
     pub set: Setup,
     #[cfg(test)]
     pub area: Option<Rect>,
@@ -62,11 +64,35 @@ const OUTSET: f32 = 9.0;
 /// Більше номерів деталей на екрані однаково не прочитати.
 const MAX_LABELS: usize = 300;
 
-fn to_screen(view: &View, r: Rect, p: Pt) -> Pos2 {
+pub fn to_screen(view: &View, r: Rect, p: Pt) -> Pos2 {
     pos2((r.center().x as f64 + (p.x - view.center.x) * view.zoom) as f32, (r.center().y as f64 - (p.y - view.center.y) * view.zoom) as f32)
 }
 fn to_doc(view: &View, r: Rect, p: Pos2) -> Pt {
     view.center + pt((p.x - r.center().x) as f64, (r.center().y - p.y) as f64) * (1.0 / view.zoom)
+}
+
+fn travel(ui: &egui::Ui, r: Rect, resp: &egui::Response, v: &mut View, panning: bool) {
+    if panning {
+        let d = resp.drag_delta();
+        v.center = v.center - pt(d.x as f64, -d.y as f64) * (1.0 / v.zoom);
+    }
+    if let Some(c) = resp.hover_pos() {
+        let (wheel, pinch) = ui.input(|i| (i.smooth_scroll_delta.y as f64, i.zoom_delta() as f64));
+        // Ctrl+коліщатко egui вже перетворює на pinch
+        let k = if pinch != 1.0 { pinch } else { (wheel * 0.005).exp() };
+        if k != 1.0 {
+            let under = to_doc(v, r, c);
+            v.zoom = (v.zoom * k).clamp(1e-5, 1e5);
+            v.center = v.center + under - to_doc(v, r, c);
+        }
+    }
+}
+
+/// Готові лінії, які полотно малює замість креслення; не більше трьох разом.
+pub struct Film {
+    pub mesh: Arc<Mesh>,
+    pub draws: Vec<(Color32, (i32, i32))>,
+    pub look: Look,
 }
 
 impl Canvas {
@@ -205,15 +231,45 @@ impl Canvas {
     }
 
     /// Повертає місце курсора на кресленні й саме полотно — для меню.
-    pub fn show(&mut self, ui: &mut egui::Ui, o: &mut Opened, tool: Tool, overlay: Overlay) -> (Option<Pt>, egui::Response) {
-        let (r, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
-        #[cfg(test)]
-        (self.area = Some(r));
+    fn view(&self, r: Rect, resp: &egui::Response, o: &mut Opened) -> View {
         let (w, h) = (r.width() as f64, r.height() as f64);
         if resp.double_clicked_by(PointerButton::Middle) {
             o.view = None;
         }
-        let mut v = o.focus.take().map(|b| View::fit(b, w, h)).or(o.view).unwrap_or_else(|| View::fit(o.whole(&self.set.desk), w, h));
+        o.focus.take().map(|b| View::fit(b, w, h)).or(o.view).unwrap_or_else(|| View::fit(o.whole(&self.set.desk), w, h))
+    }
+
+    /// Полотно без правки: лише рух і масштаб. films — що малювати замість креслення; None — саме креслення.
+    pub fn watch(&mut self, ui: &mut egui::Ui, o: &mut Opened, films: Option<Vec<Film>>) -> (egui::Painter, Rect, View) {
+        let (r, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        #[cfg(test)]
+        (self.area = Some(r));
+        let mut v = self.view(r, &resp, o);
+        travel(ui, r, &resp, &mut v, resp.dragged_by(PointerButton::Middle) || resp.dragged_by(PointerButton::Primary));
+        o.view = Some(v);
+        let (p, painter) = (theme::of(ui), ui.painter().with_clip_rect(r));
+        painter.rect_filled(r, 0.0, p.canvas);
+        table(&painter, &v, r, &self.set.desk, p, true);
+        table(&painter, &v, r, &self.set.desk, p, false);
+        match films {
+            None => self.drawing(&painter, r, &v, o, Overlay::None, p, None),
+            Some(films) => {
+                let (sx, sy) = (2.0 * v.zoom / r.width() as f64, 2.0 * v.zoom / r.height() as f64);
+                let batch = |f: Film| {
+                    let shift = f.mesh.origin - v.center;
+                    Batch { place: [sx, sy, shift.x * sx, shift.y * sy].map(|n| n as f32), turn: [1.0, 0.0, 0.0, 1.0], look: f.look, draws: f.draws, mesh: f.mesh }
+                };
+                self.paint(&painter, r, films.into_iter().map(batch).collect());
+            }
+        }
+        (painter, r, v)
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, o: &mut Opened, tool: Tool, overlay: Overlay) -> (Option<Pt>, egui::Response) {
+        let (r, resp) = ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        #[cfg(test)]
+        (self.area = Some(r));
+        let mut v = self.view(r, &resp, o);
 
         // пробіл у вписаному розмірі розділяє числа
         let space = self.draft.typed.is_empty() && !ui.ctx().egui_wants_keyboard_input() && ui.input(|i| i.key_down(Key::Space));
@@ -232,7 +288,7 @@ impl Canvas {
                     self.blade = self.blade.or(Some(self.aim(o, &v, tool, p, false).0));
                     Drag::Blade(at)
                 }
-                Tool::Trim => Drag::Draw(None),
+                Tool::Trim | Tool::Text => Drag::Draw(None),
                 Tool::Ruler => {
                     self.ruler = None;
                     self.ruler = Some((self.aim(o, &v, tool, p, false).0, None));
@@ -248,25 +304,12 @@ impl Canvas {
             });
         }
         let panning = resp.dragged_by(PointerButton::Middle) || hand && self.drag.is_none() && resp.dragged_by(PointerButton::Primary);
-        if panning {
-            let d = resp.drag_delta();
-            v.center = v.center - pt(d.x as f64, -d.y as f64) * (1.0 / v.zoom);
-        }
-        if let Some(c) = resp.hover_pos() {
-            let (wheel, pinch) = ui.input(|i| (i.smooth_scroll_delta.y as f64, i.zoom_delta() as f64));
-            // Ctrl+коліщатко egui вже перетворює на pinch
-            let k = if pinch != 1.0 { pinch } else { (wheel * 0.005).exp() };
-            if k != 1.0 {
-                let under = to_doc(&v, r, c);
-                v.zoom = (v.zoom * k).clamp(1e-5, 1e5);
-                v.center = v.center + under - to_doc(&v, r, c);
-            }
-        }
+        travel(ui, r, &resp, &mut v, panning);
         o.view = Some(v);
 
         let place = resp.interact_pointer_pos().or(resp.hover_pos());
         let pointer = place.map(|p| to_doc(&v, r, p));
-        let aimed = pointer.filter(|_| (matches!(tool, Tool::Ruler | Tool::Knife) || tool.draws()) && !hand).map(|p| self.aim(o, &v, tool, p, shift));
+        let aimed = pointer.filter(|_| (matches!(tool, Tool::Ruler | Tool::Text | Tool::Knife) || tool.draws()) && !hand).map(|p| self.aim(o, &v, tool, p, shift));
         let (mut change, mut mark) = (None, None);
         if let (Some(Drag::Edit(g)), Some(p)) = (&self.drag, pointer) {
             let node = |d: Pt| if self.set.snaps { grid_node(d, self.set.step, REACH / v.zoom).unwrap_or(d) } else { d };
@@ -305,6 +348,7 @@ impl Canvas {
                         slice(o, a, b);
                     }
                 }
+                (Drag::Draw(_), Some((b, _))) if tool == Tool::Text => self.text_at = Some(b),
                 (Drag::Draw(first), Some((b, _))) => {
                     // довге натискання на місці — це клік, а не фігура
                     let still = place.zip(first).is_some_and(|(a, b)| a.distance(b) < REACH as f32);
@@ -339,6 +383,7 @@ impl Canvas {
                     Some(a) => slice(o, a, b),
                     None => self.blade = Some(b),
                 },
+                (Tool::Text, _, Some((b, _))) => self.text_at = Some(b),
                 (Tool::Trim, ..) => {
                     if let Some(i) = o.scene.pick(o.doc(), &o.visible, p, REACH / v.zoom) {
                         cut_off(o, i, p);
@@ -465,7 +510,9 @@ impl Canvas {
             let on = self.nodes.ids.contains(&i);
             let (fill, line) = (if on { p.accent } else { p.canvas }, Stroke::new(1.5, p.accent));
             match kind {
-                NodeKind::End | NodeKind::Vertex | NodeKind::Axis | NodeKind::Radius => painter.rect(Rect::from_center_size(at, Vec2::splat(8.0)), 0.0, fill, line, StrokeKind::Middle),
+                NodeKind::End | NodeKind::Vertex | NodeKind::Axis | NodeKind::Radius => {
+                    painter.rect(Rect::from_center_size(at, Vec2::splat(8.0)), 0.0, fill, line, StrokeKind::Middle)
+                }
                 NodeKind::Handle | NodeKind::Center => painter.circle(at, 4.0, fill, line),
                 NodeKind::Mid => painter.circle(at, 3.0, fill, Stroke::new(1.0, p.accent.gamma_multiply(0.7))),
             };
@@ -521,6 +568,10 @@ impl Canvas {
             Batch { mesh: l.mesh.clone(), place: [sx, sy, shift.x * sx, shift.y * sy].map(|n| n as f32), turn: [m.a, m.b, m.c, m.d].map(|n| n as f32), draws, look }
         };
         let batches: Vec<Batch> = o.update(v, size, tinted, overlay == Overlay::Problems).into_iter().zip(looks).map(batch).collect();
+        self.paint(painter, r, batches);
+    }
+
+    fn paint(&self, painter: &egui::Painter, r: Rect, batches: Vec<Batch>) {
         let gpu = self.gpu.clone();
         let paint = move |info: egui::PaintCallbackInfo, p: &eframe::egui_glow::Painter| {
             let gl = p.gl();
@@ -547,7 +598,7 @@ fn frame(painter: &egui::Painter, f: Rect, cross: bool, p: &Palette) {
 }
 
 /// Напис на підкладці, щоб читався поверх ліній.
-fn plate(painter: &egui::Painter, at: Pos2, align: Align2, text: String, points: f32, p: &Palette, border: Color32) {
+pub fn plate(painter: &egui::Painter, at: Pos2, align: Align2, text: String, points: f32, p: &Palette, border: Color32) {
     let g = painter.layout_no_wrap(text, FontId::proportional(points), p.text);
     let r = align.anchor_size(at, g.size() + vec2(12.0, 6.0));
     painter.rect(r, 5.0, p.panel, Stroke::new(1.0, border), StrokeKind::Outside);

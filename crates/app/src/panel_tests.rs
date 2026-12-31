@@ -751,3 +751,71 @@ fn inner_contours_are_cut_first() {
     w.settle();
     assert_eq!(w.shapes(), [3, 2, 1, 0, 4, 5].map(|i| before[i].clone()));
 }
+
+/// Рядки звіту вкладки «Відступ і різ».
+fn told(w: &Window) -> Vec<(String, bool)> {
+    w.app.cutting.report.as_ref().unwrap().1.clone()
+}
+
+#[test]
+fn late_holes_are_told_but_not_moved() {
+    // отвори на шарі без роботи: він останній у черзі
+    let mut w = window(vec![rect(10.0, 10.0, 40.0, 30.0), circle(30.0, 25.0, 5.0), rect(60.0, 10.0, 40.0, 30.0), circle(80.0, 25.0, 5.0)]);
+    let mut doc = w.doc().clone();
+    let red = doc.layer("Отвори");
+    doc.layers[red].color = [255, 0, 0];
+    (doc.objects[1].layer, doc.objects[3].layer) = (red, red);
+    w.opened().insert(doc, vec![]);
+    let before = w.shapes();
+    w.app.tab = Tab::Cut;
+    w.press("Впорядкувати все");
+    w.settle();
+    assert_eq!(w.shapes()[..2], [before[0].clone(), before[2].clone()], "чергу вибрала людина");
+    assert_eq!(told(&w)[1..], [("Контур раніше за отвори: 2 деталі. Змініть чергу".to_owned(), true)]);
+    w.opened().show_layers(|i, _| i != red);
+    w.press("Впорядкувати все");
+    w.settle();
+    assert_eq!(told(&w).len(), 1, "сховане не ріжеться");
+}
+
+#[test]
+fn fill_skips_a_hidden_layer() {
+    let mut w = window(vec![rect(20.0, 20.0, 40.0, 30.0)]);
+    let old = w.doc().layers.iter().position(|l| l.color == crate::opened::ENGRAVE).unwrap();
+    let layers = w.doc().layers.len();
+    w.app.tab = Tab::Cut;
+    w.opened().show_layers(|i, _| i != old);
+    w.press("Залити вибране");
+    w.settle();
+    assert_eq!((w.doc().layers.len(), w.doc().objects.last().unwrap().layer), (layers + 1, layers));
+    assert!(!w.opened().visible[old], "сховане лишилося схованим");
+    // обидва сховані, один показали — на нього
+    w.opened().show_layers(|i, _| i != layers);
+    w.opened().select(vec![0]);
+    w.press("Залити вибране");
+    w.settle();
+    assert_eq!((w.doc().layers.len(), w.doc().objects.last().unwrap().layer), (layers + 1, old));
+}
+
+#[test]
+fn the_same_fill_is_not_added_twice() {
+    let mut w = window(vec![rect(20.0, 20.0, 40.0, 30.0), rect(80.0, 20.0, 10.0, 10.0)]);
+    w.app.tab = Tab::Cut;
+    let fill = |w: &mut Window, sel: &[usize]| {
+        w.opened().select(sel.to_vec());
+        w.press("Залити вибране");
+        w.settle();
+        assert!(w.app.error.is_none(), "{:?}", w.app.error);
+        w.doc().objects.len() - 2
+    };
+    assert_eq!(fill(&mut w, &[0]), 300);
+    let n = steps(&mut w);
+    assert_eq!(fill(&mut w, &[0]), 300);
+    assert_eq!((steps(&mut w), told(&w)), (n, vec![("Уже залито".to_owned(), false)]));
+    // друга фігура нова, перша — ні
+    assert_eq!(fill(&mut w, &[0, 1]), 400);
+    assert_eq!(told(&w), [("Заливка: 100 ліній".to_owned(), false), ("Уже були: 300 ліній".to_owned(), false)]);
+    // інший кут — інші лінії
+    w.fill("Кут, °", "90");
+    assert_eq!(fill(&mut w, &[1]), 500);
+}

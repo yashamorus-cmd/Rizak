@@ -78,8 +78,14 @@ impl Script {
             // click:x,y — клік мишею в цій точці вікна
             ("click", _) => {
                 let (pos, button, modifiers) = (pos2(numbers[0] as f32, numbers[1] as f32), PointerButton::Primary, Default::default());
-                self.input.extend([Event::PointerMoved(pos), Event::PointerButton { pos, button, pressed: true, modifiers }, Event::PointerButton { pos, button, pressed: false, modifiers }]);
+                self.input.extend([
+                    Event::PointerMoved(pos),
+                    Event::PointerButton { pos, button, pressed: true, modifiers },
+                    Event::PointerButton { pos, button, pressed: false, modifiers },
+                ]);
             }
+            // type:Слово — набрати в полі, де стоїть курсор
+            ("type", _) => self.input.push_back(Event::Text(value.into())),
             ("parts", Some(o)) => {
                 o.want_split = true;
                 app.tab = Tab::Parts;
@@ -94,6 +100,7 @@ impl Script {
             }
             ("tool", _) => app.tool = crate::tools::TOOLS.iter().find(|t| t.key.name() == value).expect("клавіша інструмента").tool,
             ("all", _) => app.run(ctx, Cmd::All),
+            ("preview", _) => app.run(ctx, Cmd::Preview),
             ("fit", _) => app.run(ctx, Cmd::Fit),
             ("save", _) => app.run(ctx, Cmd::Save),
             ("undo", _) => app.run(ctx, Cmd::Undo),

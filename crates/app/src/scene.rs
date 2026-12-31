@@ -44,6 +44,18 @@ pub struct Mesh {
     pub groups: Vec<(i32, i32)>,
 }
 
+fn version() -> u64 {
+    static VERSION: AtomicU64 = AtomicU64::new(1);
+    VERSION.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Mesh {
+    /// Сітка на все креслення, що не залежить від масштабу.
+    pub fn whole(origin: Pt, points: Vec<[f32; 2]>, groups: Vec<(i32, i32)>) -> Mesh {
+        Mesh { version: version(), origin, points, groups }
+    }
+}
+
 /// Відхилення ламаної від кривої, точок екрана.
 const TOLERANCE: f64 = 0.2;
 
@@ -87,8 +99,7 @@ impl Layered {
                 (start as i32, (points.len() - start) as i32)
             })
             .collect();
-        static VERSION: AtomicU64 = AtomicU64::new(1);
-        self.mesh = Arc::new(Mesh { version: VERSION.fetch_add(1, Ordering::Relaxed), origin: area.origin, points, groups });
+        self.mesh = Arc::new(Mesh { version: version(), origin: area.origin, points, groups });
         self.built = Some((level, area.region));
     }
 }
