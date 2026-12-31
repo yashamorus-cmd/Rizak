@@ -4,7 +4,7 @@ use crate::nesting::Layout;
 use crate::scene::{Layered, Scene, View, around, lines, touches};
 use crate::text::{OBJECTS, PROBLEMS, count, file_name, problem_group};
 use crate::theme::PARTS;
-use rizak_core::{Bounds, Document, Edited, History, Kind, Layer, Object, Parts, Problem, Pt, Shape, group_count, group_parts, with_groups};
+use rizak_core::{Bounds, Document, Edited, History, Kind, Layer, Object, Parts, Problem, Pt, Shape, group_count, group_parts, move_by, with_groups};
 use rizak_formats::{Format, Report, Units};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -64,7 +64,11 @@ pub struct Laid {
 }
 
 /// Кольори шарів, звичні для програм лазера.
-pub const COLORS: [[u8; 3]; 10] = [[255, 0, 0], [0, 0, 255], [0, 0, 0], [0, 160, 0], [255, 160, 0], [160, 0, 200], [0, 170, 200], [230, 0, 160], [130, 90, 40], [128, 128, 128]];
+pub const COLORS: [[u8; 3]; 10] = [CUT, SCORE, ENGRAVE, [255, 0, 0], [0, 0, 255], [255, 255, 0], [160, 0, 200], [0, 170, 200], [230, 0, 160], [130, 90, 40]];
+/// Різ, недоріз і гравіювання: у DXF це кольори 250, 114 і 30, як у кресленнях для лазера.
+pub const CUT: [u8; 3] = [51, 51, 51];
+pub const SCORE: [u8; 3] = [0, 153, 76];
+pub const ENGRAVE: [u8; 3] = [255, 127, 0];
 
 pub struct Opened {
     /// None — нове креслення.
@@ -111,6 +115,8 @@ pub struct Opened {
 impl Opened {
     pub fn new(path: Option<PathBuf>, units: Units, doc: Document, report: Report) -> Opened {
         let (scene, visible) = (Scene::new(&doc), doc.layers.iter().map(|l| l.visible).collect());
+        // у DXF першим іде порожній шар «0»: з ним нічого робити
+        let active = scene.layers.iter().position(|l| !l.is_empty()).unwrap_or(0);
         let history = History::new(doc);
         Opened {
             format: path.as_deref().and_then(Format::from_path).unwrap_or(Format::Dxf),
@@ -122,7 +128,7 @@ impl Opened {
             saved_to: None,
             agreed: vec![],
             failed: None,
-            active: 0,
+            active,
             visible,
             scene,
             view: None,
@@ -145,7 +151,7 @@ impl Opened {
     /// Порожній аркуш, готовий до малювання.
     pub fn blank() -> Opened {
         let layer = |name: &str, color| Layer { name: name.into(), color, visible: true };
-        let doc = Document { layers: vec![layer("Різ", COLORS[0]), layer("Гравіювання", COLORS[1])], objects: vec![] };
+        let doc = Document { layers: vec![layer("Різ", CUT), layer("Недоріз", SCORE), layer("Гравіювання", ENGRAVE)], objects: vec![] };
         Opened::new(None, Units::Mm, doc, Report::default())
     }
 
@@ -263,7 +269,7 @@ impl Opened {
     pub fn create(&mut self, shape: Shape) {
         let mut doc = (**self.doc()).clone();
         if doc.layers.is_empty() {
-            doc.layer("Різ");
+            doc.layers.push(Layer { name: "Різ".into(), color: CUT, visible: true });
         }
         doc.objects.push(Object { layer: self.active, shape, groups: vec![] });
         let new = doc.objects.len() - 1;
@@ -329,6 +335,22 @@ impl Opened {
     pub fn outside(&self, desk: &Desk) -> Vec<usize> {
         let seen = self.history.doc().objects.iter().zip(&self.scene.bounds).enumerate().filter(|(_, (o, _))| desk.show && self.visible[o.layer]);
         seen.filter(|(_, (_, b))| b.is_some_and(|b| !desk.holds(&b))).map(|(i, _)| i).collect()
+    }
+
+    /// На скільки зсунути креслення, щоб видиме стало в лівий нижній кут поля. None — зсув не допоможе.
+    pub fn to_desk(&self, desk: &Desk) -> Option<Pt> {
+        let seen = self.history.doc().objects.iter().zip(&self.scene.bounds).filter(|(o, _)| self.visible[o.layer]);
+        let b = seen.filter_map(|(_, b)| *b).reduce(Bounds::union)?;
+        let by = desk.bounds().min - b.min;
+        desk.holds(&Bounds { min: b.min + by, max: b.max + by }).then_some(by)
+    }
+    /// Зсуває все креслення, і сховане теж: шари не повинні роз'їхатися.
+    pub fn put_on_desk(&mut self, by: Pt) {
+        let (doc, picked) = (self.doc().clone(), self.selected.clone());
+        let all: Vec<usize> = (0..doc.objects.len()).collect();
+        self.edit(move_by(&doc, &all, by));
+        self.select(picked);
+        self.view = None; // показати поле цілим
     }
 
     #[cfg(test)]

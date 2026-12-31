@@ -4,6 +4,7 @@ use crate::commands::Clip;
 use crate::cutting::Cutting;
 use crate::jobs::Jobs;
 use crate::machine::Machines;
+use crate::materials::Materials;
 use crate::nesting::Nesting;
 use crate::opened::{Opened, same_file};
 use crate::props::Props;
@@ -12,7 +13,7 @@ use crate::text::file_name;
 use crate::theme;
 use crate::tools::{NodeAct, TOOLS, Tool};
 use eframe::egui::{self, Frame, Key, Modifiers, RichText, vec2};
-use rizak_core::{Document, Order, Parts, Problem, Pt, Repaired, check, repair, split_parts};
+use rizak_core::{Document, Order, Parts, Problem, Pt, Repaired, by_turn, check, repair, split_parts};
 use rizak_formats::{Format, Import, Units, Written, read_any, save_atomic};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -201,6 +202,7 @@ pub struct App {
     pub nesting: Nesting,
     pub cutting: Cutting,
     pub machines: Machines,
+    pub materials: Materials,
     pub jobs: Jobs,
     /// Висота вмісту панелі властивостей у попередньому кадрі.
     pub picked_height: f32,
@@ -246,6 +248,7 @@ impl App {
             nesting: Nesting::default(),
             cutting: Cutting::default(),
             machines: Machines::default(),
+            materials: Materials::default(),
             jobs: Jobs::default(),
             picked_height: 250.0,
             settings: None,
@@ -281,7 +284,7 @@ impl App {
         self.running.first().map(|r| r.1.as_str())
     }
     fn dialog_open(&self) -> bool {
-        self.question.is_some() || self.ask.is_some() || self.fix.is_some() || self.error.is_some() || self.machines.open()
+        self.question.is_some() || self.ask.is_some() || self.fix.is_some() || self.error.is_some() || self.machines.open() || self.materials.open()
     }
 
     /// ask — перепитати одиниці, навіть якщо у файлі вони вказані.
@@ -335,7 +338,10 @@ impl App {
     }
     pub fn write(&mut self, ctx: &egui::Context, path: PathBuf) {
         let Some(o) = &self.opened else { return };
-        let (doc, file, format) = (o.doc().clone(), o.to_write(), Format::from_path(&path).unwrap_or(o.format));
+        let file = o.to_write();
+        // верстат іде за порядком об'єктів у файлі, тож номери черги мають діяти й без «Впорядкувати»
+        let file = by_turn(&file, &(0..file.objects.len()).collect::<Vec<_>>(), &self.jobs.turns(&file)).doc;
+        let (doc, format) = (o.doc().clone(), Format::from_path(&path).unwrap_or(o.format));
         self.writing = true;
         self.background(ctx, Slot::File, format!("Готую «{}»…", file_name(&path)), move || Event::Written { result: format.write(&file), path, doc });
     }
@@ -589,7 +595,6 @@ impl App {
             Some(o) => {
                 let (cursor, resp) = self.canvas.show(ui, o, self.tool, self.tab.info().overlay);
                 self.cursor = cursor;
-                self.legend(ui, resp.rect);
                 let mut picked = None;
                 if self.canvas.draft.points.is_empty() {
                     resp.context_menu(|ui| picked = self.menu(ui));

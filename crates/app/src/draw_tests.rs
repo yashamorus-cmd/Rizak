@@ -1,5 +1,6 @@
 //! Малювання й правка справжніми подіями миші та клавіатури, без вікна.
 use crate::app::Cmd;
+use crate::opened::{CUT, ENGRAVE, SCORE};
 use crate::tabs::Tab;
 use crate::testing::{CTRL, NONE, Window};
 use crate::tools::Tool;
@@ -46,7 +47,7 @@ fn with_rect() -> Window {
 fn starts_with_blank_sheet() {
     let mut w = Window::new();
     let layers: Vec<_> = w.doc().layers.iter().map(|l| (l.name.clone(), l.color)).collect();
-    assert_eq!(layers, [("Різ".to_owned(), [255, 0, 0]), ("Гравіювання".to_owned(), [0, 0, 255])]);
+    assert_eq!(layers, [("Різ".to_owned(), CUT), ("Недоріз".to_owned(), SCORE), ("Гравіювання".to_owned(), ENGRAVE)]);
     assert!(w.doc().objects.is_empty() && !w.opened().dirty());
     w.opened().view = None;
     w.frame(vec![]);
@@ -319,31 +320,31 @@ fn active_layer_gets_shapes() {
     w.opened().active = 1;
     w.opened().show_layers(|_, _| false);
     w.drag((10.0, 10.0), (20.0, 10.0));
-    assert!(w.doc().objects[0].layer == 1 && w.opened().visible == [false, true], "нове на схованому шарі не зникає");
+    assert!(w.doc().objects[0].layer == 1 && w.opened().visible == [false, true, false], "нове на схованому шарі не зникає");
 }
 
 #[test]
 fn layers_tab() {
     let mut w = with_rect();
     w.press("Додати");
-    assert_eq!((w.doc().layers.len(), w.opened().active, w.opened().selected.len()), (3, 2, 1), "вибране лишилося вибраним");
+    assert_eq!((w.doc().layers.len(), w.opened().active, w.opened().selected.len()), (4, 3, 1), "вибране лишилося вибраним");
     w.fill("Назва шару", "Згин");
-    assert_eq!(w.doc().layers[2].name, "Згин");
+    assert_eq!(w.doc().layers[3].name, "Згин");
     w.fill("Назва шару", "Різ");
-    assert_eq!(w.doc().layers[2].name, "Згин", "зайнята назва");
-    w.opened().color_layer(2, [1, 2, 3]);
-    w.opened().show_layers(|i, _| i != 2);
+    assert_eq!(w.doc().layers[3].name, "Згин", "зайнята назва");
+    w.opened().color_layer(3, [1, 2, 3]);
+    w.opened().show_layers(|i, _| i != 3);
     w.opened().active = 1;
     w.press("Видалити");
-    assert_eq!(w.doc().layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Різ", "Згин"]);
-    assert_eq!(w.opened().visible, [true, false], "видимість пересунулася разом із шарами");
+    assert_eq!(w.doc().layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Різ", "Гравіювання", "Згин"]);
+    assert_eq!(w.opened().visible, [true, true, false], "видимість пересунулася разом із шарами");
     w.opened().active = 0;
     w.opened().remove_layer(0);
-    assert_eq!(w.doc().layers.len(), 2, "шар з об'єктами не видаляємо");
+    assert_eq!(w.doc().layers.len(), 3, "шар з об'єктами не видаляємо");
     w.key(CTRL, Key::Z);
-    assert_eq!((w.doc().layers.len(), w.opened().visible.clone()), (3, vec![true, true, false]));
+    assert_eq!((w.doc().layers.len(), w.opened().visible.clone()), (4, vec![true, true, true, false]));
     (0..3).for_each(|_| w.key(CTRL, Key::Z));
-    assert_eq!(w.doc().layers.len(), 2);
+    assert_eq!(w.doc().layers.len(), 3);
 }
 
 #[test]
@@ -622,7 +623,7 @@ fn drawn_shapes_survive_dxf() {
         assert!(a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-6), "{a:?} {b:?}");
     }
     let layers: Vec<_> = back.layers.iter().filter(|l| l.name != "0").map(|l| (l.name.as_str(), l.color)).collect();
-    assert_eq!(layers, [("Різ", [255, 0, 0]), ("Гравіювання", [0, 0, 255])]);
+    assert_eq!(layers, [("Різ", CUT), ("Недоріз", SCORE), ("Гравіювання", ENGRAVE)]);
 }
 
 /// Рух тисяч об'єктів: сітка вибраного не перебудовується, а документ міняється один раз.
@@ -697,15 +698,42 @@ fn desk_snaps_and_counts_what_is_outside() {
     w.click(80.0, 20.0);
     w.click(100.0, 20.0);
     assert_eq!(w.opened().outside(&desk), [1]);
-    w.opened().select(vec![]);
-    w.press("1 об'єкт поза полем");
-    assert_eq!(w.opened().selected, [1]);
+    // по одному габариту видно, що ціле креслення ширше за поле
+    assert!(w.opened().to_desk(&desk).is_none());
     // ні в перевірці, ні в поділі поля немає
     w.app.tab = Tab::Check;
     w.settle();
     assert!(w.opened().check.as_ref().unwrap().problems.iter().all(|p| p.objects.iter().all(|i| *i < 2)));
     let dxf = rizak_formats::Format::Dxf.write(&w.opened().to_write()).unwrap().bytes;
     assert_eq!(rizak_formats::Format::Dxf.read(dxf).unwrap().doc.objects.len(), 2);
+}
+
+#[test]
+fn drawing_is_put_on_the_desk() {
+    let mut w = Window::tool(Tool::Line);
+    w.app.canvas.set.desk = crate::desk::Desk { width: 60.0, height: 40.0, show: true };
+    w.click(30.0, 20.0);
+    w.click(80.0, 50.0);
+    w.opened().add_layer();
+    w.click(20.0, 10.0);
+    w.click(30.0, 10.0);
+    w.opened().show_layers(|i, _| i == 0);
+    w.opened().select(vec![0]);
+    let min = |w: &mut Window, i: usize| w.opened().scene.bounds[i].unwrap().min;
+    w.press("Поставити на поле");
+    let (a, b) = (min(&mut w, 0), min(&mut w, 1));
+    near_pt(a, (0.0, 0.0));
+    near_pt(b, (-10.0, -10.0)); // схований шар їде разом
+    assert_eq!(w.opened().selected, [0]);
+    assert!(w.find("Поставити на поле").is_none(), "усе на полі — кнопки немає");
+    w.opened().undo();
+    let back = min(&mut w, 0);
+    near_pt(back, (30.0, 20.0));
+    // завелике зсувом не вмістити
+    w.app.canvas.set.desk.width = 40.0;
+    w.press("Поставити на поле");
+    let same = min(&mut w, 0);
+    near_pt(same, (30.0, 20.0));
 }
 
 #[test]

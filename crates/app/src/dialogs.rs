@@ -33,6 +33,7 @@ impl App {
         self.ask_fix(ctx);
         self.ask_save(ctx);
         self.ask_machine(ctx);
+        self.ask_material(ctx);
     }
 
     fn ask_units(&mut self, ctx: &egui::Context) {

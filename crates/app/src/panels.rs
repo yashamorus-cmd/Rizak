@@ -5,7 +5,7 @@ use crate::opened::{Opened, Summary};
 use crate::tabs::TABS;
 use crate::text::{OBJECTS, PROBLEMS, count, describe, num, parse_num, size};
 use crate::theme::{self, Palette};
-use crate::tools::{NodeAct, TOOLS, Tool};
+use crate::tools::{Info, NodeAct, TOOLS, Tool};
 use eframe::egui::{
     self, Align, Button, Color32, DragValue, Frame, Label, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder, Vec2, collapsing_header::CollapsingState, pos2,
     vec2,
@@ -158,7 +158,8 @@ impl App {
     pub fn tools(&self, ui: &mut egui::Ui) -> Option<Cmd> {
         ui.spacing_mut().item_spacing.y = 4.0;
         // у низькому вікні всі інструменти не вміщаються
-        let list = |ui: &mut egui::Ui| TOOLS.iter().filter(|t| icons::button(ui, t.icon, "", t.tip, true, self.tool == t.tool)).map(|t| Cmd::Tool(t.tool)).last();
+        let button = |ui: &mut egui::Ui, t: &Info| icons::show(ui, t.icon, "", t.tip, true, self.tool == t.tool).on_hover_text(t.hint).clicked();
+        let list = |ui: &mut egui::Ui| TOOLS.iter().filter(|t| button(ui, t)).map(|t| Cmd::Tool(t.tool)).last();
         ScrollArea::vertical().show(ui, list).inner
     }
 
@@ -195,7 +196,7 @@ impl App {
 
     pub fn status(&mut self, ui: &mut egui::Ui) {
         let p = theme::of(ui);
-        let mut found = None;
+        let mut put = None;
         ui.horizontal(|ui| {
             let Some(o) = &self.opened else { return drop(ui.label(RichText::new("Файл не відкрито").color(p.weak))) };
             if let Some(b) = o.scene.total {
@@ -204,13 +205,15 @@ impl App {
             }
             let out = o.outside(&self.canvas.set.desk);
             if !out.is_empty() {
-                let text = RichText::new(format!("{} поза полем", count(out.len(), OBJECTS))).color(p.bad);
-                if ui.add(Button::new(text).frame(false)).on_hover_text("Вибрати їх").clicked() {
-                    found = Some(out);
+                let by = o.to_desk(&self.canvas.set.desk);
+                let button = ui.add_enabled(by.is_some(), Button::new("Поставити на поле"));
+                let tip = format!("{} поза полем", count(out.len(), OBJECTS));
+                if button.on_hover_text(tip).on_disabled_hover_text("Креслення більше за поле").clicked() {
+                    put = by;
                 }
                 ui.separator();
             }
-            // координати — справа й на сталому місці, підказка займає решту
+            // координати — справа й на сталому місці, легенда займає решту
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(c) = self.cursor {
                     ui.monospace(format!("X {:>9}  Y {:>9}", num((c.x * 100.0).round() / 100.0), num((c.y * 100.0).round() / 100.0)));
@@ -220,11 +223,11 @@ impl App {
                 ui.add(real(&mut set.step, 0.01..=1000.0, 0.05).suffix(" мм")).on_hover_text("Крок сітки й стрілок");
                 ui.label("Сітка");
                 ui.toggle_value(&mut set.snaps, "Прив'язки").on_hover_text("Кінці, середини, центри й сітка (F3)");
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| ui.add(Label::new(RichText::new(self.tool.info().hint).color(p.weak)).truncate()));
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.legend(ui));
             });
         });
-        if let (Some(ids), Some(o)) = (found, &mut self.opened) {
-            o.select(ids);
+        if let (Some(by), Some(o)) = (put, &mut self.opened) {
+            o.put_on_desk(by);
         }
     }
 

@@ -2,6 +2,7 @@
 use crate::app::App;
 use crate::jobs::Jobs;
 use crate::machine::Machines;
+use crate::materials::Materials;
 use crate::props::field;
 use crate::text::{num, parse_num, size};
 use crate::tools::Snap;
@@ -102,6 +103,7 @@ impl App {
             let text = String::from_utf8_lossy(&b);
             self.set_desk(Desk::parse(&text));
             self.machines = Machines::parse(&text);
+            self.materials = Materials::parse(&text);
             self.jobs = Jobs::parse(&text);
         }
         self.settings = path;
@@ -123,7 +125,7 @@ impl App {
     }
 
     pub fn save_settings(&mut self) {
-        let text = self.canvas.set.desk.text() + &self.machines.text() + &self.jobs.text();
+        let text = self.canvas.set.desk.text() + &self.machines.text() + &self.materials.text() + &self.jobs.text();
         if let Some(Err(e)) = self.settings.as_ref().map(|p| save(p, &text)) {
             self.error = Some(format!("Не вдалося запам'ятати налаштування: {e}"));
         }

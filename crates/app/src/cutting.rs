@@ -1,14 +1,19 @@
 //! Вкладка «Відступ і різ»: відступ вибраного, дії над фігурами, поправка на ширину різу.
 use crate::app::{App, Event, Slot};
+use crate::jobs::Job;
+use crate::opened::ENGRAVE;
 use crate::panels::note;
 use crate::props::{setting, whole};
 use crate::text::{PARTS, count, num};
 use crate::theme;
 use eframe::egui::{self, Button, ComboBox, Grid, RichText, ScrollArea};
-use rizak_core::{BoolOp, Bounds, Document, KerfStats, Object, OffsetOptions, Parts, Pt, boolean, cut_order, idle_travel, kerf, offset, pt, remove, split_parts};
+use rizak_core::{
+    BoolOp, Bounds, Document, HatchOptions, KerfStats, Layer, Object, OffsetOptions, Parts, Pt, boolean, cut_order_by, hatch, idle_travel, kerf, offset, pt, remove, split_parts,
+};
 use std::sync::Arc;
 
 const CONTOURS: [&str; 3] = ["контур", "контури", "контурів"];
+const LINES: [&str; 3] = ["лінія", "лінії", "ліній"];
 /// Допуск, з яким криві стають дугами, мм.
 const TOL: f64 = 0.01;
 /// Звідки верстат починає: лівий нижній кут поля.
@@ -25,6 +30,7 @@ pub struct Cutting {
     options: OffsetOptions,
     side: Side,
     kerf: f64,
+    fill: HatchOptions,
     /// Дії над фігурами: лишити вихідні.
     keep: bool,
     /// Віднімати від найменшої фігури, а не від найбільшої.
@@ -36,7 +42,16 @@ pub struct Cutting {
 
 impl Default for Cutting {
     fn default() -> Cutting {
-        Cutting { options: OffsetOptions::default(), side: Side::Out, kerf: 0.2, keep: false, smallest: false, report: None, lost: false }
+        Cutting {
+            options: OffsetOptions::default(),
+            side: Side::Out,
+            kerf: 0.2,
+            fill: HatchOptions { step: 0.1, angle: 0.0, cross: false },
+            keep: false,
+            smallest: false,
+            report: None,
+            lost: false,
+        }
     }
 }
 
@@ -77,6 +92,8 @@ impl App {
             self.offset_section(ui);
             ui.separator();
             self.shapes_section(ui);
+            ui.separator();
+            self.fill_section(ui);
             ui.separator();
             self.kerf_section(ui);
             ui.separator();
@@ -163,6 +180,25 @@ impl App {
         }
     }
 
+    fn fill_section(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Заливка").strong());
+        let f = &mut self.cutting.fill;
+        Grid::new("fill").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
+            setting(ui, "Крок ліній, мм", &mut f.step, 0.01..=1e3);
+            ui.end_row();
+            setting(ui, "Кут, °", &mut f.angle, -360.0..=360.0);
+            ui.end_row();
+        });
+        ui.checkbox(&mut f.cross, "Навхрест");
+        let Some(o) = &self.opened else { return };
+        let (sel, options) = (o.selected.clone(), f.clone());
+        // лінії гравіюють, хоч би який шар був активним: на шарі різу вони порізали б деталь
+        let layer = o.doc().layers.iter().position(|l| self.jobs.of(l.color) == Job::Engrave);
+        if self.primary(ui, "Залити вибране", !self.runs(Slot::Cut) && !sel.is_empty()) {
+            self.derive(&ui.ctx().clone(), "Заливаю…", move |doc| filled(doc, &sel, layer, &options));
+        }
+    }
+
     fn kerf_section(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Поправка на різ").strong());
         note(ui, "Деталі більшають, отвори меншають на пів різу. Гравіювання й сховані шари не змінюються.");
@@ -180,20 +216,21 @@ impl App {
 
     fn order_section(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Порядок різання").strong());
-        note(ui, "Спершу гравіювання й отвори, потім зовнішній контур.");
+        note(ui, "За чергою кольорів; у деталі отвори — раніше за контур.");
         let Some(o) = &self.opened else { return };
         let picked = !o.selected.is_empty();
         let ids: Vec<usize> = if picked { o.selected.clone() } else { o.scene.layers.iter().zip(&o.visible).filter(|l| *l.1).flat_map(|l| l.0.iter().copied()).collect() };
         let name = if picked { "Впорядкувати вибране" } else { "Впорядкувати все" };
         if self.primary(ui, name, !self.runs(Slot::Cut) && !ids.is_empty()) {
-            self.derive(&ui.ctx().clone(), "Шукаю порядок різання…", move |doc| in_cut_order(doc, &ids, picked));
+            let turns = self.jobs.turns(o.doc());
+            self.derive(&ui.ctx().clone(), "Шукаю порядок різання…", move |doc| in_cut_order(doc, &ids, &turns, picked));
         }
     }
 }
 
 /// keep — лишити впорядковане вибраним.
-fn in_cut_order(doc: &Document, ids: &[usize], keep: bool) -> Made {
-    let e = cut_order(doc, ids, HOME)?;
+fn in_cut_order(doc: &Document, ids: &[usize], turns: &[u32], keep: bool) -> Made {
+    let e = cut_order_by(doc, ids, HOME, turns)?;
     let mm = |d: f64| num(d.round());
     let line = if e.doc == *doc {
         format!("Порядок уже такий. Холостий хід — {} мм", mm(idle_travel(doc, ids, HOME)))
@@ -237,6 +274,30 @@ fn step_aside(doc: &Document, sel: &[usize], layer: usize, o: &OffsetOptions, si
         lines.push((format!("Відступ завеликий, нічого не лишилося: {}", count(made.vanished, CONTOURS)), true));
     }
     let mut new = doc.clone();
+    new.objects.extend(made.objects);
+    let sel = (doc.objects.len()..new.objects.len()).collect();
+    Ok((new, sel, lines))
+}
+
+/// layer — None, якщо шару гравіювання в кресленні ще немає.
+fn filled(doc: &Document, sel: &[usize], layer: Option<usize>, o: &HatchOptions) -> Made {
+    let mut new = doc.clone();
+    let layer = layer.unwrap_or_else(|| {
+        // назву могли дати шарові іншого кольору: його не перефарбовуємо
+        let free = |n: &String| doc.layers.iter().all(|l| l.name != *n);
+        let name = (1..).map(|n| if n == 1 { "Гравіювання".into() } else { format!("Гравіювання {n}") }).find(free).unwrap_or_default();
+        new.layers.push(Layer { name, color: ENGRAVE, visible: true });
+        new.layers.len() - 1
+    });
+    let made = hatch(&new, sel, layer, o)?;
+    if made.objects.is_empty() {
+        return Err("Серед вибраного немає замкнених контурів, які можна залити.".into());
+    }
+    let mut lines = vec![(format!("Заливка: {}", count(made.objects.len(), LINES)), false)];
+    if made.open > 0 {
+        lines.push((format!("Незамкнені не залито: {}", made.open), true));
+    }
+    remarks(&mut lines, 0, made.skipped);
     new.objects.extend(made.objects);
     let sel = (doc.objects.len()..new.objects.len()).collect();
     Ok((new, sel, lines))

@@ -272,6 +272,34 @@ fn offset_keeps_distance_and_goes_to_the_chosen_layer() {
 }
 
 #[test]
+fn fill_goes_to_the_engraving_layer() {
+    let mut w = window(vec![rect(20.0, 20.0, 40.0, 30.0), circle(40.0, 35.0, 5.0)]);
+    w.app.tab = Tab::Cut;
+    w.opened().select(vec![0, 1]);
+    w.fill("Крок ліній, мм", "0,5");
+    w.press("Залити вибране");
+    w.settle();
+    assert!(w.app.error.is_none(), "{:?}", w.app.error);
+    let engrave = w.doc().layers.iter().position(|l| l.color == crate::opened::ENGRAVE).unwrap();
+    let (n, first) = (w.doc().objects.len(), w.doc().objects[..2].to_vec());
+    assert!(w.doc().objects[2..].iter().all(|o| o.layer == engrave) && w.opened().selected == (2..n).collect::<Vec<_>>());
+    // площа ≈ довжина ліній × крок; отвір порожній
+    let inked: f64 = w.shapes()[2..].iter().map(|s| s.length() * 0.5).sum();
+    near(inked, 1200.0 - std::f64::consts::PI * 25.0, 15.0);
+    w.key(CTRL, Key::Z);
+    assert_eq!(w.doc().objects, first);
+    // шару гравіювання немає — з'являється
+    w.opened().color_layer(engrave, [255, 0, 0]);
+    let layers = w.doc().layers.len();
+    w.opened().select(vec![0]);
+    w.press("Залити вибране");
+    w.settle();
+    let l = w.doc().objects.last().unwrap().layer;
+    assert_eq!((w.doc().layers.len(), w.doc().layers[l].name.as_str(), w.doc().layers[l].color), (layers + 1, "Гравіювання 2", crate::opened::ENGRAVE));
+    assert_eq!(w.doc().layers[engrave].color, [255, 0, 0], "чужий шар не перефарбовано");
+}
+
+#[test]
 fn unite_subtract_intersect() {
     let make = || {
         let mut w = window(vec![rect(10.0, 10.0, 40.0, 20.0), rect(40.0, 15.0, 20.0, 10.0)]);
@@ -396,7 +424,7 @@ fn mirrors_anchor_and_layer() {
     // шар зі списку в панелі
     w.press("Різ");
     w.press("Гравіювання");
-    assert_eq!((w.doc().objects[0].layer, w.opened().selected.clone()), (1, vec![0]));
+    assert_eq!((w.doc().objects[0].layer, w.opened().selected.clone()), (2, vec![0]));
 }
 
 // ---------- групи ----------
@@ -690,15 +718,16 @@ fn inner_contours_are_cut_first() {
         circle(500.0, 500.0, 9.0),
     ]);
     let mut doc = w.doc().clone();
-    (doc.objects[4].layer, doc.objects[5].layer) = (1, 1);
+    (doc.objects[4].layer, doc.objects[5].layer) = (1, 2);
     w.opened().insert(doc, vec![]);
+    w.opened().show_layers(|i, _| i != 2);
     let before = w.shapes();
     w.app.tab = Tab::Cut;
     let old = steps(&mut w);
     w.press("Впорядкувати все");
     w.settle();
     assert_eq!(w.shapes(), [4, 3, 2, 1, 0, 5].map(|i| before[i].clone()), "{:?}", w.app.error);
-    assert_eq!(w.doc().objects.iter().map(|o| o.layer).collect::<Vec<_>>(), [1, 0, 0, 0, 0, 1]);
+    assert_eq!(w.doc().objects.iter().map(|o| o.layer).collect::<Vec<_>>(), [1, 0, 0, 0, 0, 2]);
     assert_eq!((steps(&mut w), w.opened().selected.len()), (old + 1, 0));
     let said = |w: &Window| w.app.cutting.report.as_ref().unwrap().1[0].0.clone();
     assert!(said(&w).starts_with("Холостий хід: було ") && said(&w).contains(", стало "), "{}", said(&w));

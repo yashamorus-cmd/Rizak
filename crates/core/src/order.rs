@@ -45,6 +45,36 @@ pub fn idle_travel(doc: &Document, sel: &[usize], from: Pt) -> f64 {
     total
 }
 
+/// Розставляє вибране за чергою його шарів (менший номер — раніше); з однаковим номером порядок не змінюється.
+/// Шар, якого в turns немає, — останній. Невибрані об'єкти лишаються на своїх місцях.
+pub fn by_turn(doc: &Document, sel: &[usize], turns: &[u32]) -> Edited {
+    let ids = picks(doc, sel);
+    let mut order = ids.clone();
+    order.sort_by_key(|&i| turn(doc, i, turns));
+    let mut out = doc.clone();
+    ids.iter().zip(&order).for_each(|(&slot, &i)| out.objects[slot] = doc.objects[i].clone());
+    Edited { doc: out, sel: ids }
+}
+
+fn turn(doc: &Document, i: usize, turns: &[u32]) -> u32 {
+    turns.get(doc.objects[i].layer).copied().unwrap_or(u32::MAX)
+}
+
+/// Порядок різання за чергою шарів: спершу на всьому кресленні все з найменшим номером, потім наступне;
+/// усередині одного номера — як у cut_order.
+pub fn cut_order_by(doc: &Document, sel: &[usize], from: Pt, turns: &[u32]) -> Result<Edited, String> {
+    let mut e = by_turn(doc, sel, turns);
+    if e.sel.is_empty() {
+        return Err("Нічого не вибрано".into());
+    }
+    let mut pos = from;
+    for group in e.sel.chunk_by(|&a, &b| turn(&e.doc, a, turns) == turn(&e.doc, b, turns)).map(<[usize]>::to_vec).collect::<Vec<_>>() {
+        e.doc = cut_order(&e.doc, &group, pos)?.doc;
+        pos = group.last().and_then(|&i| ends(&e.doc.objects[i].shape)).map_or(pos, |p| p.1);
+    }
+    Ok(e)
+}
+
 /// Переставляє вибране в порядок різання: у кожній деталі спершу гравіювання, потім отвори, наприкінці зовнішній контур;
 /// деталь в отворі іншої — раніше за неї; з рівноправного — найближче до місця, де верстат зупинився (спочатку — from).
 /// Невибрані об'єкти лишаються на своїх місцях, самі фігури не змінюються.

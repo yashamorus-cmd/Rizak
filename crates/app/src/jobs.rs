@@ -1,8 +1,9 @@
-//! Що верстат робить лініями кожного кольору: ріже, надрізає чи гравіює. До документа не належить.
+//! Що верстат робить лініями кожного кольору (ріже, надрізає чи гравіює) і в якій черзі. До документа не належить.
 use crate::app::App;
+use crate::props::field;
 use crate::theme;
-use eframe::egui::{self, Align2, ComboBox, FontId, Rect, Role, Stroke, StrokeKind, WidgetInfo, pos2, vec2};
-use rizak_core::color_name;
+use eframe::egui::{self, ComboBox, RichText, Role, Sense, Stroke, TextStyle, WidgetInfo, vec2};
+use rizak_core::{Document, color_name};
 
 type Rgb = [u8; 3];
 
@@ -23,9 +24,14 @@ const JOBS: [(Job, &str, &str); 5] = [
     (Job::Frame, "Рамка аркуша", "frame"),
     (Job::None, "Не вказано", "none"),
 ];
-/// Більше рядків легенди закривали б креслення.
-const MAX_ROWS: usize = 8;
+const MAX_TURN: u32 = 99;
+/// «Без номера» у файлі налаштувань.
+const NO_TURN: &str = "none";
 const MAX_NAME: usize = 24;
+/// Легенда, точок екрана: риска кольору, проміжок і місце для «ще N».
+const LINE: f32 = 18.0;
+const GAP: f32 = 7.0;
+const MORE: f32 = 50.0;
 
 impl Job {
     /// Порожньо — роботу не вказано.
@@ -36,14 +42,30 @@ impl Job {
 
 /// Лише те, що вибрала людина; решта — за назвою кольору.
 #[derive(Default)]
-pub struct Jobs(Vec<(Rgb, Job)>);
+pub struct Jobs {
+    works: Vec<(Rgb, Job)>,
+    /// None — людина прибрала номер.
+    turns: Vec<(Rgb, Option<u32>)>,
+}
+
+/// Номер черги з тексту; порожньо — без номера. None — це не номер.
+fn turn(text: &str) -> Option<Option<u32>> {
+    let text = text.trim();
+    if text.is_empty() { Some(None) } else { text.parse().ok().filter(|n| (1..=MAX_TURN).contains(n)).map(Some) }
+}
+
+fn rgb(hex: &str) -> Option<Rgb> {
+    let c = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6 && !hex.starts_with('+'))?;
+    let [_, r, g, b] = c.to_be_bytes();
+    Some([r, g, b])
+}
 
 impl Jobs {
     pub fn of(&self, color: Rgb) -> Job {
         // так пофарбовані справжні креслення, на яких перевіряємо Rizak
-        self.0.iter().find(|j| j.0 == color).map_or_else(
+        self.works.iter().find(|j| j.0 == color).map_or_else(
             || match color_name(color) {
-                "чорний" => Job::Cut,
+                "чорний" | "сірий" => Job::Cut,
                 "зелений" => Job::Score,
                 "помаранчевий" => Job::Engrave,
                 _ => Job::None,
@@ -52,33 +74,66 @@ impl Jobs {
         )
     }
     fn set(&mut self, color: Rgb, job: Job) {
-        self.0.retain(|j| j.0 != color);
-        self.0.push((color, job));
+        self.works.retain(|j| j.0 != color);
+        self.works.push((color, job));
+    }
+
+    /// Яким за чергою робити цей колір. Без вибору людини: гравіювання, недоріз, різ — щоб деталь не випала раніше.
+    pub fn turn(&self, color: Rgb) -> Option<u32> {
+        self.turns.iter().find(|t| t.0 == color).map_or_else(
+            || match self.of(color) {
+                Job::Engrave => Some(1),
+                Job::Score => Some(2),
+                Job::Cut => Some(3),
+                Job::Frame | Job::None => None,
+            },
+            |t| t.1,
+        )
+    }
+    fn set_turn(&mut self, color: Rgb, turn: Option<u32>) {
+        self.turns.retain(|t| t.0 != color);
+        self.turns.push((color, turn));
+    }
+    /// Черга кожного шару; без номера — останні.
+    pub fn turns(&self, doc: &Document) -> Vec<u32> {
+        doc.layers.iter().map(|l| self.turn(l.color).unwrap_or(u32::MAX)).collect()
     }
 
     pub fn parse(text: &str) -> Jobs {
         let mut out = Jobs::default();
-        for value in text.lines().filter_map(|l| l.split_once('=')).filter(|(k, _)| k.trim() == "job").map(|(_, v)| v.trim()) {
-            let Some((hex, word)) = value.split_once(' ') else { continue };
-            let color = u32::from_str_radix(hex, 16).ok().filter(|_| hex.len() == 6 && !hex.starts_with('+'));
-            if let (Some(c), Some(j)) = (color, JOBS.iter().find(|j| j.2 == word.trim())) {
-                let [_, r, g, b] = c.to_be_bytes();
-                out.set([r, g, b], j.0);
+        for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+            let Some((hex, word)) = value.trim().split_once(' ') else { continue };
+            let (Some(color), word) = (rgb(hex), word.trim()) else { continue };
+            match key.trim() {
+                "job" => JOBS.iter().filter(|j| j.2 == word).for_each(|j| out.set(color, j.0)),
+                "turn" if word == NO_TURN => out.set_turn(color, None),
+                "turn" => turn(word).into_iter().for_each(|t| out.set_turn(color, t)),
+                _ => {}
             }
         }
         out
     }
     pub fn text(&self) -> String {
         let word = |job| JOBS.iter().find(|j| j.0 == job).map_or("none", |j| j.2);
-        self.0.iter().map(|([r, g, b], job)| format!("job={r:02x}{g:02x}{b:02x} {}\n", word(*job))).collect()
+        let hex = |[r, g, b]: Rgb| format!("{r:02x}{g:02x}{b:02x}");
+        let works = self.works.iter().map(|(c, job)| format!("job={} {}\n", hex(*c), word(*job)));
+        let turns = self.turns.iter().map(|(c, turn)| format!("turn={} {}\n", hex(*c), turn.map_or(NO_TURN.to_owned(), |t| t.to_string())));
+        works.chain(turns).collect()
     }
 }
 
+/// Напис із номером черги попереду.
+pub fn numbered(turn: Option<u32>, name: &str) -> String {
+    turn.map_or_else(|| name.to_owned(), |n| format!("{n} {name}"))
+}
+
 impl App {
-    /// Робота для кольору активного шару — одразу для всіх шарів цього кольору.
+    /// Робота й черга для кольору активного шару — одразу для всіх шарів цього кольору.
     pub fn job_choice(&mut self, ui: &mut egui::Ui, color: Rgb) {
         let mut job = self.jobs.of(color);
         let old = job;
+        let now = self.jobs.turn(color);
+        let mut typed = None;
         let title = |job| JOBS.iter().find(|j| j.0 == job).map_or("", |j| j.1);
         ui.horizontal(|ui| {
             ui.label("Робота");
@@ -89,14 +144,20 @@ impl App {
             });
             list.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, "Робота"));
             list.response.on_hover_text("Для всіх шарів цього кольору");
+            ui.label("Черга").on_hover_text("1 — першим, порожньо — останнім");
+            typed = field(ui, "Черга", &now.map_or(String::new(), |n| n.to_string()), 34.0).and_then(|t| turn(&t));
         });
         if job != old {
             self.jobs.set(color, job);
             self.save_settings();
         }
+        if let Some(turn) = typed.filter(|t| *t != now) {
+            self.jobs.set_turn(color, turn);
+            self.save_settings();
+        }
     }
 
-    /// Рядки легенди: колір і що ним роблять, а якщо невідомо — назва шару. Лише видимі шари, на яких щось є.
+    /// Рядки легенди за чергою: колір, номер і що ним роблять, а якщо невідомо — назва шару. Лише видимі шари, на яких щось є.
     fn legend_rows(&self) -> Vec<(Rgb, String)> {
         let Some(o) = &self.opened else { return vec![] };
         let mut out: Vec<(Rgb, Job, &str)> = vec![];
@@ -105,32 +166,32 @@ impl App {
                 out.push((layer.color, self.jobs.of(layer.color), &layer.name));
             }
         }
-        out.sort_by_key(|r| JOBS.iter().position(|j| j.0 == r.1));
-        out.into_iter().map(|(c, j, layer)| (c, if j == Job::None { layer.chars().take(MAX_NAME).collect() } else { j.name().to_owned() })).collect()
+        out.sort_by_key(|r| (self.jobs.turn(r.0).unwrap_or(u32::MAX), JOBS.iter().position(|j| j.0 == r.1)));
+        let name = |j: Job, layer: &str| if j == Job::None { layer.chars().take(MAX_NAME).collect() } else { j.name().to_owned() };
+        out.into_iter().map(|(c, j, layer)| (c, numbered(self.jobs.turn(c), &name(j, layer)))).collect()
     }
 
-    /// Легенда в куті полотна.
-    pub fn legend(&self, ui: &egui::Ui, area: Rect) {
-        let mut rows = self.legend_rows();
-        if rows.is_empty() {
-            return;
-        }
-        let more = rows.len().saturating_sub(MAX_ROWS);
-        rows.truncate(MAX_ROWS);
+    /// Легенда в рядку стану. Що не вміщається — у підказці.
+    pub fn legend(&self, ui: &mut egui::Ui) {
         let p = theme::of(ui);
-        let painter = ui.painter_at(area);
-        let texts: Vec<_> = rows.iter().map(|r| painter.layout_no_wrap(r.1.clone(), FontId::proportional(14.0), p.text)).collect();
-        let width = texts.iter().map(|t| t.size().x).fold(0.0, f32::max) + 46.0;
-        let lines = rows.len() + usize::from(more > 0);
-        let r = Rect::from_min_size(area.min + vec2(12.0, 12.0), vec2(width, lines as f32 * 22.0 + 10.0));
-        painter.rect(r, 7.0, p.panel, Stroke::new(1.0, p.border), StrokeKind::Outside);
-        for (i, ((color, _), text)) in rows.iter().zip(texts).enumerate() {
-            let y = r.top() + 16.0 + i as f32 * 22.0;
-            painter.hline(r.left() + 10.0..=r.left() + 28.0, y, Stroke::new(3.0, p.layer(*color)));
-            painter.galley(pos2(r.left() + 36.0, y - text.size().y / 2.0), text, p.text);
+        let rows = self.legend_rows();
+        let texts: Vec<_> = rows.iter().map(|r| ui.painter().layout_no_wrap(r.1.clone(), TextStyle::Body.resolve(ui.style()), p.text)).collect();
+        let room = ui.available_width();
+        let mut used = 0.0;
+        let fits = texts.iter().enumerate().take_while(|(i, t)| {
+            used += LINE + 2.0 * GAP + t.size().x;
+            used + if i + 1 < rows.len() { MORE } else { 0.0 } <= room
+        });
+        let shown = fits.count();
+        ui.spacing_mut().item_spacing.x = GAP;
+        for (row, text) in rows.iter().zip(texts).take(shown) {
+            let (r, _) = ui.allocate_exact_size(vec2(LINE, 14.0), Sense::hover());
+            ui.painter().hline(r.x_range(), r.center().y, Stroke::new(3.0, p.layer(row.0)));
+            ui.label(text);
         }
-        if more > 0 {
-            painter.text(pos2(r.left() + 36.0, r.bottom() - 16.0), Align2::LEFT_CENTER, format!("ще {more}"), FontId::proportional(14.0), p.weak);
+        if shown < rows.len() {
+            let rest: Vec<&str> = rows[shown..].iter().map(|r| r.1.as_str()).collect();
+            ui.label(RichText::new(format!("ще {}", rest.len())).color(p.weak)).on_hover_text(rest.join("\n"));
         }
     }
 }
@@ -159,10 +220,19 @@ mod tests {
     #[test]
     fn legend_names_jobs_of_visible_layers() {
         let mut w = window(&[ORANGE, [255, 0, 0], BLACK, GREEN, BLACK]);
-        assert_eq!(names(&w), ["Різати", "Недоріз", "Гравіювати", "Шар 1"]);
+        assert_eq!(names(&w), ["1 Гравіювати", "2 Недоріз", "3 Різати", "Шар 1"]);
         w.opened().show_layers(|i, _| i == 3);
-        assert_eq!(names(&w), ["Недоріз"]);
+        assert_eq!(names(&w), ["2 Недоріз"]);
         assert!(names(&Window::new()).is_empty(), "на порожньому кресленні легенди немає");
+    }
+
+    #[test]
+    fn new_drawing_has_all_jobs() {
+        let mut w = Window::new();
+        let doc = w.opened().doc().clone();
+        assert_eq!(doc.layers.iter().map(|l| Jobs::default().of(l.color)).collect::<Vec<_>>(), [Job::Cut, Job::Score, Job::Engrave]);
+        let dxf = String::from_utf8(rizak_formats::Format::Dxf.write(&doc).unwrap().bytes).unwrap().replace('\r', "");
+        assert!([250, 114, 30].iter().all(|n| dxf.contains(&format!("\n 62\n{n:>6}\n"))), "номери кольорів для верстата");
     }
 
     #[test]
@@ -170,8 +240,32 @@ mod tests {
         let mut w = window(&[[255, 0, 0], [255, 0, 0], BLACK]);
         w.press("Робота");
         w.press("Рамка аркуша");
-        assert_eq!(names(&w), ["Різати", "Рамка аркуша"]);
+        assert_eq!(names(&w), ["3 Різати", "Рамка аркуша"]);
         assert!(!w.opened().dirty(), "робота — не частина креслення");
+    }
+
+    #[test]
+    fn turn_is_typed_and_rules_the_file() {
+        let mut w = window(&[BLACK, GREEN, ORANGE, [255, 0, 0]]);
+        let order = |w: &mut Window| {
+            let path = std::env::temp_dir().join(format!("rizak-turn-{}.dxf", std::process::id()));
+            let ctx = w.ctx.clone();
+            w.app.write(&ctx, path.clone());
+            w.settle();
+            let doc = rizak_formats::read_any(&path, std::fs::read(&path).unwrap()).unwrap().doc;
+            std::fs::remove_file(path).unwrap();
+            doc.objects.iter().map(|o| doc.layers[o.layer].name.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&mut w), ["Шар 2", "Шар 1", "Шар 0", "Шар 3"], "гравіювання, недоріз, різ, решта");
+        w.fill("Черга", "1");
+        w.opened().active = 2;
+        w.fill("Черга", "5");
+        for bad in ["0", "сім", "1000"] {
+            w.fill("Черга", bad);
+        }
+        assert_eq!(names(&w), ["1 Різати", "2 Недоріз", "5 Гравіювати", "Шар 3"]);
+        assert_eq!(order(&mut w), ["Шар 0", "Шар 1", "Шар 2", "Шар 3"]);
+        assert_eq!(w.doc().objects[0].layer, 0, "саме креслення не переставлено");
     }
 
     #[test]
@@ -180,10 +274,27 @@ mod tests {
         j.set([255, 0, 0], Job::Frame);
         j.set(BLACK, Job::Engrave);
         j.set(BLACK, Job::None);
+        j.set_turn(GREEN, Some(1));
+        j.set_turn(ORANGE, None);
         let again = Jobs::parse(&j.text());
-        assert_eq!((again.0, again_of(&j)), (j.0.clone(), [Job::Frame, Job::None, Job::Score]));
-        for bad in ["job=", "job=ff0000", "job=ff0000 fly", "job=zzzzzz cut", "job=+f0000 cut", "job=ї cut", "job=ff00001 cut"] {
-            assert!(Jobs::parse(bad).0.is_empty(), "{bad}");
+        assert_eq!((again.works, again.turns), (j.works.clone(), j.turns.clone()));
+        assert_eq!((again_of(&j), j.turn(GREEN), j.turn(ORANGE), j.turn(BLACK)), ([Job::Frame, Job::None, Job::Score], Some(1), None, None));
+        for bad in [
+            "job=",
+            "job=ff0000",
+            "job=ff0000 fly",
+            "job=zzzzzz cut",
+            "job=+f0000 cut",
+            "job=ї cut",
+            "job=ff00001 cut",
+            "turn=ff0000 0",
+            "turn=ff0000 -1",
+            "turn=ff0000 100",
+            "turn=ff0000 1,5",
+            "turn=ff0000",
+        ] {
+            let j = Jobs::parse(bad);
+            assert!(j.works.is_empty() && j.turns.is_empty(), "{bad}");
         }
     }
     fn again_of(j: &Jobs) -> [Job; 3] {

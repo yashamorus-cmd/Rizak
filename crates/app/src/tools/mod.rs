@@ -70,9 +70,6 @@ pub const TOOLS: [Info; 16] = [
 ];
 
 impl Tool {
-    pub fn info(self) -> &'static Info {
-        TOOLS.iter().find(|i| i.tool == self).unwrap_or(&TOOLS[0])
-    }
     pub fn draws(self) -> bool {
         !matches!(self, Tool::Select | Tool::Node | Tool::Hand | Tool::Ruler | Tool::Knife | Tool::Trim)
     }

@@ -1,10 +1,11 @@
 //! Вкладка «Шари»: видимість, активний шар, назви й кольори.
 use crate::app::App;
+use crate::jobs::numbered;
 use crate::opened::COLORS;
 use crate::panels::{note, right, rows, swatch};
 use crate::props::field;
 use crate::theme;
-use eframe::egui::{self, Align, Color32, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder, Vec2, pos2};
+use eframe::egui::{self, Align, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder, Vec2, pos2};
 
 impl App {
     pub fn layers(&mut self, ui: &mut egui::Ui) {
@@ -34,8 +35,7 @@ impl App {
                 for c in COLORS {
                     let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
                     let line = if c == layer.color { Stroke::new(2.0, p.text) } else { Stroke::new(1.0, p.border) };
-                    // справжній колір, а не підібраний під тло: саме він піде у файл
-                    ui.painter().rect(r.shrink(2.0), 4.0, Color32::from_rgb(c[0], c[1], c[2]), line, egui::StrokeKind::Outside);
+                    ui.painter().rect(r.shrink(2.0), 4.0, p.layer(c), line, egui::StrokeKind::Outside);
                     if resp.on_hover_text("Колір шару").clicked() {
                         o.color_layer(l, c);
                     }
@@ -53,6 +53,11 @@ impl App {
         }
         if let Some(c) = color {
             self.job_choice(ui, c);
+            self.material_button(ui);
+            let mode = self.materials.mode(self.jobs.of(c)).map(|m| m.short()).unwrap_or_default();
+            if !mode.is_empty() {
+                note(ui, mode);
+            }
             ui.separator();
         }
         let Some(o) = &mut self.opened else { return };
@@ -69,8 +74,9 @@ impl App {
                         toggle = Some(l);
                     }
                     swatch(ui, p.layer(doc.layers[l].color));
-                    right(ui, format!("{}   {}", self.jobs.of(doc.layers[l].color).name(), o.scene.layers[l].len()));
-                    let place = Rect::from_min_max(pos2(ui.min_rect().left() + 58.0, ui.max_rect().top()), pos2(ui.max_rect().right() - 130.0, ui.max_rect().bottom()));
+                    let color = doc.layers[l].color;
+                    right(ui, format!("{}   {}", numbered(self.jobs.turn(color), self.jobs.of(color).name()), o.scene.layers[l].len()));
+                    let place = Rect::from_min_max(pos2(ui.min_rect().left() + 58.0, ui.max_rect().top()), pos2(ui.max_rect().right() - 142.0, ui.max_rect().bottom()));
                     let name = RichText::new(&doc.layers[l].name).color(if on { p.text } else { p.weak });
                     ui.new_child(UiBuilder::new().max_rect(place).layout(Layout::left_to_right(Align::Center))).add(Label::new(name).truncate());
                 },

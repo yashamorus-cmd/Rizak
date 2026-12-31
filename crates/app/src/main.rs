@@ -14,6 +14,7 @@ mod icons;
 mod jobs;
 mod layers;
 mod machine;
+mod materials;
 mod nesting;
 #[cfg(test)]
 mod node_tests;

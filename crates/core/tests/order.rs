@@ -112,3 +112,21 @@ fn nothing_to_order_is_an_error() {
     assert_eq!(cut_order(&d, &[0], HOME).unwrap().doc, d);
     assert_eq!(idle_travel(&d, &[], HOME), 0.0);
 }
+
+#[test]
+fn turns_go_before_everything() {
+    // дві деталі з отворами й гравіюванням; черга: гравіювання — усюди першим
+    let d =
+        doc(vec![rect(0., 0., 40., 30.), circle(20., 15., 5.), line((5., 5.), (9., 5.)), rect(100., 0., 40., 30.), circle(120., 15., 5.), line((105., 5.), (109., 5.))], &[2, 5]);
+    let e = cut_order_by(&d, &all(&d), HOME, &[2, 1]).unwrap();
+    assert_eq!(order(&d, &e.doc), [2, 5, 4, 3, 1, 0], "різ починається там, де закінчилося гравіювання; отвір — раніше за контур");
+    // навпаки: спершу весь різ
+    let e = cut_order_by(&d, &all(&d), HOME, &[1, 2]).unwrap();
+    assert_eq!(order(&d, &e.doc)[4..], [5, 2]);
+    // однакові номери — як без черги; шар без номера — останній
+    assert_eq!(cut_order_by(&d, &all(&d), HOME, &[7, 7]).unwrap(), cut_order(&d, &all(&d), HOME).unwrap());
+    assert_eq!(order(&d, &by_turn(&d, &all(&d), &[1]).doc), [0, 1, 3, 4, 2, 5]);
+    // невибране не рухається
+    assert_eq!(order(&d, &by_turn(&d, &[0, 1, 2], &[2, 1]).doc), [2, 0, 1, 3, 4, 5]);
+    assert!(cut_order_by(&d, &[], HOME, &[]).is_err());
+}
