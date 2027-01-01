@@ -1,5 +1,6 @@
 //! Звірка двох файлів .rd команда за командою: наш проти зробленого в RDWorks.
 use crate::read::{Command, Commands, RdFile};
+use rizak_core::{tf, tr};
 use std::fmt;
 
 /// Скільки відмінностей показувати: далі файли просто різні, а список лише росте.
@@ -121,17 +122,17 @@ impl fmt::Display for Difference<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match (self.first, self.second) {
             (Some((i, a)), Some((j, b))) => {
-                write!(f, "№{i}/{j}: ")?;
+                f.write_str(&tf!("№{}/{}: ", i, j))?;
                 describe(f, a)?;
                 f.write_str(" ↔ ")?;
                 describe(f, b)
             }
             (Some((i, a)), None) => {
-                write!(f, "№{i}, лише в першому: ")?;
+                f.write_str(&tf!("№{}, лише в першому: ", i))?;
                 describe(f, a)
             }
             (None, Some((j, b))) => {
-                write!(f, "№{j}, лише в другому: ")?;
+                f.write_str(&tf!("№{}, лише в другому: ", j))?;
                 describe(f, b)
             }
             (None, None) => Ok(()),
@@ -143,14 +144,14 @@ impl fmt::Display for Comparison<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let [a, b] = self.magic;
         if self.same() {
-            return f.write_str("Файли однакові");
+            return f.write_str(tr("Файли однакові"));
         }
         if a != b {
-            writeln!(f, "Різні ключі перемішування: {a:#04X} і {b:#04X}")?;
+            writeln!(f, "{}", tf!("Різні ключі перемішування: {} і {}", format!("{a:#04X}"), format!("{b:#04X}")))?;
         }
         self.differences.iter().try_for_each(|d| writeln!(f, "{d}"))?;
         if self.more {
-            writeln!(f, "Показано перші {MAX_DIFFERENCES} відмінностей, є ще")?;
+            writeln!(f, "{}", tf!("Показано перші {} відмінностей, є ще", MAX_DIFFERENCES))?;
         }
         Ok(())
     }

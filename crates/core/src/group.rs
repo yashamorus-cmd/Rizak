@@ -1,6 +1,6 @@
 //! Групи: кілька об'єктів, що вибираються, рухаються й копіюються як один. Група може лежати в групі.
 //! Номери груп зберігаються в самих об'єктах (`Object::groups`, від внутрішньої до зовнішньої), тож переживають будь-яку правку.
-use crate::{Document, Edited, Parts};
+use crate::{Document, Edited, Parts, tr};
 use std::collections::{HashMap, HashSet};
 
 /// Більше вкладень не робимо: глибше не буває в жодному справжньому кресленні.
@@ -46,13 +46,13 @@ pub fn units(doc: &Document, sel: &[usize]) -> Vec<Vec<usize>> {
 pub fn group(doc: &Document, sel: &[usize]) -> Result<Edited, String> {
     let ids = with_groups(doc, sel);
     if ids.len() < 2 {
-        return Err("Щоб згрупувати, виберіть щонайменше два об'єкти".into());
+        return Err(tr("Щоб згрупувати, виберіть щонайменше два об'єкти").into());
     }
     if ids.iter().map(|&i| group_of(doc, i)).collect::<HashSet<_>>().len() == 1 && group_of(doc, ids[0]).is_some() {
-        return Err("Вибране вже є однією групою".into());
+        return Err(tr("Вибране вже є однією групою").into());
     }
     if ids.iter().any(|&i| doc.objects[i].groups.len() >= MAX_DEPTH) {
-        return Err("Забагато груп одна в одній".into());
+        return Err(tr("Забагато груп одна в одній").into());
     }
     let (mut out, id) = (doc.clone(), next_group(doc));
     ids.iter().for_each(|&i| out.objects[i].groups.push(id));
@@ -63,7 +63,7 @@ pub fn group(doc: &Document, sel: &[usize]) -> Result<Edited, String> {
 pub fn ungroup(doc: &Document, sel: &[usize]) -> Result<Edited, String> {
     let ids = with_groups(doc, sel);
     if ids.iter().all(|&i| doc.objects[i].groups.is_empty()) {
-        return Err("У вибраному немає груп".into());
+        return Err(tr("У вибраному немає груп").into());
     }
     let mut out = doc.clone();
     for &i in &ids {
@@ -76,7 +76,7 @@ pub fn ungroup(doc: &Document, sel: &[usize]) -> Result<Edited, String> {
 pub fn ungroup_all(doc: &Document, sel: &[usize]) -> Result<Edited, String> {
     let ids = with_groups(doc, sel);
     if ids.iter().all(|&i| doc.objects[i].groups.is_empty()) {
-        return Err("У вибраному немає груп".into());
+        return Err(tr("У вибраному немає груп").into());
     }
     let mut out = doc.clone();
     ids.iter().for_each(|&i| out.objects[i].groups.clear());

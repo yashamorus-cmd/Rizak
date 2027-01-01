@@ -1,6 +1,6 @@
 //! PLT (HPGL) — мова плотерів і різаків. Одна одиниця плотера = 0,025 мм.
 use crate::{Import, Level, Report, Units};
-use rizak_core::{Document, Layer, Object, Pt, Shape, Spline, Vertex, pt};
+use rizak_core::{Document, Layer, Object, Pt, Shape, Spline, Vertex, pt, tf, tr};
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::TAU;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -23,7 +23,7 @@ const SETTINGS: &[&[u8; 2]] = &[
 ];
 
 pub fn read_plt(bytes: Vec<u8>) -> Result<Import, String> {
-    catch_unwind(AssertUnwindSafe(|| Plt::default().read(&bytes))).unwrap_or_else(|_| Err("Файл пошкоджено: його не вдалося розібрати.".into()))
+    catch_unwind(AssertUnwindSafe(|| Plt::default().read(&bytes))).unwrap_or_else(|_| Err(tr("Файл пошкоджено: його не вдалося розібрати.").into()))
 }
 
 struct Plt {
@@ -144,13 +144,13 @@ impl Plt {
             self.commands += 1;
         }
         if self.commands == 0 {
-            return Err("Це не схоже на файл PLT (HPGL): у ньому немає жодної команди.".into());
+            return Err(tr("Це не схоже на файл PLT (HPGL): у ньому немає жодної команди.").into());
         }
         self.flush(false);
         for ((text, layer), n) in std::mem::take(&mut self.skips) {
-            self.report.add_many(Level::Skipped, text, &self.doc.layers[layer].name, n);
+            self.report.add_many(Level::Skipped, tr(text), &self.doc.layers[layer].name, n);
         }
-        let mut note = |n: usize, level, text: &str| (n > 0).then(|| self.report.add_many(level, text, "", n));
+        let mut note = |n: usize, level, text: &str| (n > 0).then(|| self.report.add_many(level, tr(text), "", n));
         note(self.bad, Level::Changed, "Команди із зіпсованими числами пропущено");
         note(usize::from(self.points > MAX_POINTS), Level::Changed, "Креслення завелике: частину точок пропущено");
         note(usize::from(self.unknown_scale), Level::Note, "Масштаб у файлі (SC) залежить від плотера: розмір треба вказати самому");
@@ -174,7 +174,7 @@ impl Plt {
 
     fn layer(&mut self) -> usize {
         *self.pens.entry(self.pen).or_insert_with(|| {
-            self.doc.layers.push(Layer { name: format!("Перо {}", self.pen), color: PEN_COLORS[(self.pen.rem_euclid(8)) as usize], visible: true });
+            self.doc.layers.push(Layer { name: tf!("Перо {}", self.pen), color: PEN_COLORS[(self.pen.rem_euclid(8)) as usize], visible: true });
             self.doc.layers.len() - 1
         })
     }
@@ -195,7 +195,7 @@ impl Plt {
         }
         let layer = self.layer();
         if self.pen == 0 {
-            self.report.add(Level::Note, "Лінії без пера (SP0): плотер їх не малює", &self.doc.layers[layer].name);
+            self.report.add(Level::Note, tr("Лінії без пера (SP0): плотер їх не малює"), &self.doc.layers[layer].name);
         }
         self.report.seen += 1;
         self.report.imported += 1;
@@ -316,7 +316,7 @@ impl Plt {
             }
             b"AA" | b"AR" if p.len() >= 3 => {
                 if uneven {
-                    self.report.add(Level::Changed, "Різний масштаб по осях: дуги можуть бути неточні", "");
+                    self.report.add(Level::Changed, tr("Різний масштаб по осях: дуги можуть бути неточні"), "");
                 }
                 self.arc(self.point(p[0], p[1], rel), p[2] * self.turn());
             }
@@ -342,7 +342,7 @@ impl Plt {
                 if Self::ok(c) {
                     self.ring([a, pt(c.x, a.y), c, pt(a.x, c.y)].map(|p| Vertex { p, bulge: 0.0 }).to_vec());
                     if cmd[0] == b'R' {
-                        self.report.add(Level::Changed, "Залитий прямокутник замінено контуром", "");
+                        self.report.add(Level::Changed, tr("Залитий прямокутник замінено контуром"), "");
                     }
                 } else {
                     self.bad += 1;
@@ -367,7 +367,7 @@ impl Plt {
                     self.emit(Shape::Path { v, closed });
                 }
                 if filled {
-                    self.report.add(Level::Changed, "Залитий багатокутник замінено контуром", "");
+                    self.report.add(Level::Changed, tr("Залитий багатокутник замінено контуром"), "");
                 }
             }
             b"BZ" | b"BR" => {
@@ -409,15 +409,15 @@ impl Plt {
                 self.ip = None;
                 self.remap();
             }
-            b"RO" if first.is_some_and(|a| a != 0.0) => self.report.add(Level::Changed, "Поворот аркуша (RO) не враховано", ""),
-            b"LT" if first.is_some() => self.report.add(Level::Changed, "Пунктирні лінії стали суцільними", ""),
+            b"RO" if first.is_some_and(|a| a != 0.0) => self.report.add(Level::Changed, tr("Поворот аркуша (RO) не враховано"), ""),
+            b"LT" if first.is_some() => self.report.add(Level::Changed, tr("Пунктирні лінії стали суцільними"), ""),
             b"EW" | b"WG" => self.skip("Сектор (EW, WG)"),
             b"AA" | b"AR" | b"AT" | b"RT" | b"CI" | b"EA" | b"ER" | b"RA" | b"RR" => self.bad += 1,
             b"RO" | b"LT" => {}
             _ if SETTINGS.contains(&cmd) => {}
             _ => {
                 self.commands -= 1;
-                self.report.add(Level::Note, format!("Невідома команда «{}»", String::from_utf8_lossy(cmd)), "");
+                self.report.add(Level::Note, tf!("Невідома команда «{}»", String::from_utf8_lossy(cmd)), "");
             }
         }
     }
@@ -523,7 +523,7 @@ fn skip_escape(b: &[u8], mut i: usize) -> usize {
 /// Сховані шари не записуються: плотер вирізав би їх. Кожен шар — своє перо, за порядком.
 pub fn write_plt(doc: &Document, tol: f64) -> Result<Vec<u8>, String> {
     if !(tol.is_finite() && tol > 0.0) {
-        return Err("Допуск має бути більший за нуль.".into());
+        return Err(tr("Допуск має бути більший за нуль.").into());
     }
     let mut out = String::from("IN;");
     let mut pen = 0;
@@ -533,13 +533,13 @@ pub fn write_plt(doc: &Document, tol: f64) -> Result<Vec<u8>, String> {
         let mut first = true;
         for o in &own[n] {
             if !o.shape.is_finite() {
-                return Err(format!("Об'єкт на шарі «{}» має зіпсовані розміри, зберегти його неможливо.", doc.layers[n].name));
+                return Err(tf!("Об'єкт на шарі «{}» має зіпсовані розміри, зберегти його неможливо.", doc.layers[n].name));
             }
             let mut points: Vec<(i64, i64)> = vec![];
             for p in o.shape.flatten(tol) {
                 let q = ((p.x / UNIT).round(), (p.y / UNIT).round());
                 if q.0.abs().max(q.1.abs()) >= (1u64 << 30) as f64 {
-                    return Err("Креслення завелике для PLT: найбільший розмір — близько 26 кілометрів.".into());
+                    return Err(tr("Креслення завелике для PLT: найбільший розмір — близько 26 кілометрів.").into());
                 }
                 if points.last() != Some(&(q.0 as i64, q.1 as i64)) {
                     points.push((q.0 as i64, q.1 as i64));
@@ -554,7 +554,7 @@ pub fn write_plt(doc: &Document, tol: f64) -> Result<Vec<u8>, String> {
             let line: Vec<String> = if rest.is_empty() { vec![format!("{},{}", start.0, start.1)] } else { rest.iter().map(|p| format!("{},{}", p.0, p.1)).collect() };
             out += &format!("PU{},{};PD{};", start.0, start.1, line.join(","));
             if out.len() > MAX_OUT {
-                return Err("Креслення завелике для PLT: файл був би більший за 500 МБ.".into());
+                return Err(tr("Креслення завелике для PLT: файл був би більший за 500 МБ.").into());
             }
         }
     }

@@ -152,11 +152,9 @@ fn many_lines() {
 
 /// Наш файл проти справжнього: різниця лише в потужності лазерів 2–4 (у зразку там 71–76 %, у нас — як у першого).
 #[test]
+#[ignore = "потрібні зразки RDWorks у RIZAK_RD_SAMPLES"]
 fn matches_rdworks() {
-    let Some(dir) = std::env::var_os("RIZAK_RD_SAMPLES") else {
-        let _ = std::io::Write::write_all(&mut std::io::stderr(), "пропущено: звірка запису — не задано RIZAK_RD_SAMPLES\n".as_bytes());
-        return;
-    };
+    let dir = std::env::var_os("RIZAK_RD_SAMPLES").expect("задайте теку зі зразками RDWorks у RIZAK_RD_SAMPLES");
     let real = std::fs::read(std::path::Path::new(&dir).join("square_tri_test_rdworks.rd")).unwrap();
     let (real, (ours, _)) = (RdFile::parse(&real).unwrap(), read(&square_tri()));
     let c = compare(&real, &ours);

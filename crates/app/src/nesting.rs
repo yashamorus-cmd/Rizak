@@ -7,7 +7,7 @@ use crate::props::{field, setting};
 use crate::text::{OBJECTS, PARTS, count, percent, size};
 use crate::theme;
 use eframe::egui::{self, Align, Button, Grid, ProgressBar, RichText, ScrollArea};
-use rizak_core::{Bounds, Document, NestOptions, Nested, NestedDoc, Parts, Sheet, Turns, apply_nest, move_by, nest, next_group};
+use rizak_core::{Bounds, Document, NestOptions, Nested, NestedDoc, Parts, Sheet, Turns, apply_nest, move_by, nest, next_group, tf, tr};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
@@ -67,7 +67,7 @@ impl App {
         let job = Job { doc: doc.clone(), done: Arc::default(), stop: Arc::default() };
         let (done, stop) = (job.done.clone(), job.stop.clone());
         (self.nesting.job, self.nesting.note) = (Some(job), None);
-        self.background(ctx, Slot::Nest, "Розкладаю…", move || {
+        self.background(ctx, Slot::Nest, tr("Розкладаю…"), move || {
             let progress = |f: f64| {
                 done.store((f * 1000.0) as u32, Relaxed);
                 !stop.load(Relaxed)
@@ -89,8 +89,8 @@ impl App {
             Err(e) => self.error = Some(e),
             Ok((_, l)) if l.placed == 0 => {
                 self.error = Some(match l.missing {
-                    0 => "Немає що розкладати: усюди 0 копій.".into(),
-                    n => format!("Жодна деталь не вмістилася ({}). Збільште аркуш, зменште відступ від краю або дозвольте повороти.", count(n, PARTS)),
+                    0 => tr("Немає що розкладати: усюди 0 копій.").into(),
+                    n => tf!("Жодна деталь не вмістилася ({}). Збільште аркуш, зменште відступ від краю або дозвольте повороти.", count(n, PARTS)),
                 });
             }
             Ok((new, l)) => {
@@ -116,17 +116,17 @@ impl App {
                 self.nest_progress(ui);
             } else if self.split_first(ui) {
                 let any = self.opened.as_ref().and_then(|o| o.split.as_ref()).is_some_and(|s| !s.parts.parts.is_empty());
-                if self.primary(ui, "Розкласти", any) {
+                if self.primary(ui, tr("Розкласти"), any) {
                     self.nest(&ui.ctx().clone());
                 }
                 if !any {
-                    note(ui, "Замкнених деталей на видимих шарах немає.");
+                    note(ui, tr("Замкнених деталей на видимих шарах немає."));
                 }
             } else {
-                note(ui, "Шари з рамкою аркуша й розмірами спершу сховайте.");
+                note(ui, tr("Шари з рамкою аркуша й розмірами спершу сховайте."));
             }
             if let Some(n) = self.nesting.note {
-                note(ui, n);
+                note(ui, tr(n));
             }
             self.nest_result(ui);
             ui.separator();
@@ -139,20 +139,20 @@ impl App {
         let Nesting { options: o, step, .. } = &mut self.nesting;
         Grid::new("nest").num_columns(2).spacing([10.0, 5.0]).show(ui, |ui| {
             for (name, v, range) in [
-                ("Ширина аркуша, мм", &mut o.width, 1.0..=1e6),
-                ("Висота аркуша, мм", &mut o.height, 1.0..=1e6),
-                ("Між деталями, мм", &mut o.gap, 0.0..=1e5),
-                ("Від краю аркуша, мм", &mut o.margin, 0.0..=1e5),
-                ("Час пошуку, с", &mut o.seconds, 0.0..=3600.0),
+                (tr("Ширина аркуша, мм"), &mut o.width, 1.0..=1e6),
+                (tr("Висота аркуша, мм"), &mut o.height, 1.0..=1e6),
+                (tr("Між деталями, мм"), &mut o.gap, 0.0..=1e5),
+                (tr("Від краю аркуша, мм"), &mut o.margin, 0.0..=1e5),
+                (tr("Час пошуку, с"), &mut o.seconds, 0.0..=3600.0),
             ] {
                 setting(ui, name, v, range);
                 ui.end_row();
             }
         });
-        note(ui, "Повороти");
+        note(ui, tr("Повороти"));
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
-            for (name, t) in [("Ні", Turns::None), ("180°", Turns::Half), ("90°", Turns::Quarter), ("Свій крок", Turns::Step(*step))] {
+            for (name, t) in [(tr("Ні"), Turns::None), ("180°", Turns::Half), ("90°", Turns::Quarter), (tr("Свій крок"), Turns::Step(*step))] {
                 let on = std::mem::discriminant(&o.turns) == std::mem::discriminant(&t);
                 if ui.selectable_label(on, name).clicked() {
                     o.turns = t;
@@ -160,22 +160,22 @@ impl App {
             }
         });
         if let Turns::Step(deg) = &mut o.turns {
-            ui.horizontal(|ui| setting(ui, "Крок повороту, °", deg, 0.1..=360.0));
+            ui.horizontal(|ui| setting(ui, tr("Крок повороту, °"), deg, 0.1..=360.0));
             *step = *deg;
         }
-        note(ui, "Пошук місця");
+        note(ui, tr("Пошук місця"));
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut o.by_shape, true, "За формою").on_hover_text("Щільніше, але довше");
-            ui.selectable_value(&mut o.by_shape, false, "За габаритами").on_hover_text("Швидко: кожна деталь — прямокутник");
+            ui.selectable_value(&mut o.by_shape, true, tr("За формою")).on_hover_text(tr("Щільніше, але довше"));
+            ui.selectable_value(&mut o.by_shape, false, tr("За габаритами")).on_hover_text(tr("Швидко: кожна деталь — прямокутник"));
         });
-        ui.add_enabled(o.by_shape, egui::Checkbox::new(&mut o.in_holes, "Дрібні — в отвори більших"));
+        ui.add_enabled(o.by_shape, egui::Checkbox::new(&mut o.in_holes, tr("Дрібні — в отвори більших")));
     }
 
     fn nest_progress(&mut self, ui: &mut egui::Ui) {
         let Some(j) = &self.nesting.job else { return };
         let done = j.done.load(Relaxed) as f32 / 1000.0;
         ui.add(ProgressBar::new(done).text(format!("{} %", (done * 100.0).round())));
-        if ui.add_enabled(!j.stop.load(Relaxed), Button::new("Скасувати")).clicked() {
+        if ui.add_enabled(!j.stop.load(Relaxed), Button::new(tr("Скасувати"))).clicked() {
             j.stop.store(true, Relaxed);
             self.nesting.note = Some("Розкладку скасовано.");
         }
@@ -186,29 +186,29 @@ impl App {
         let Some(o) = &mut self.opened else { return };
         let Laid { layout: Some(l), fresh } = o.laid.clone() else { return };
         ui.label(RichText::new(format!("{}, {}", count(l.sheets.len(), ["аркуш", "аркуші", "аркушів"]), count(l.placed, PARTS))).strong());
-        ui.label(format!("Заповнено {} %", percent(l.fill)));
+        ui.label(tf!("Заповнено {} %", percent(l.fill)));
         if l.missing > 0 {
             let sizes: Vec<_> = l.too_big.iter().take(5).map(|s| size(s.0, s.1)).collect();
-            let more = if l.too_big.len() > sizes.len() { " та інші" } else { "" };
-            ui.label(RichText::new(format!("Не вмістилося: {} — {}{more}", count(l.missing, PARTS), sizes.join("; "))).color(p.bad));
+            let text = if l.too_big.len() > sizes.len() { "Не вмістилося: {} — {} та інші" } else { "Не вмістилося: {} — {}" };
+            ui.label(RichText::new(tf!(text, count(l.missing, PARTS), sizes.join("; "))).color(p.bad));
         } else {
-            ui.label(RichText::new("Вмістилися всі деталі").color(p.good));
+            ui.label(RichText::new(tr("Вмістилися всі деталі")).color(p.good));
         }
         if l.stayed > 0 {
-            note(ui, format!("Не переміщено {}: поза деталями, сховані, завеликі або 0 копій.", count(l.stayed, OBJECTS)));
+            note(ui, tf!("Не переміщено {}: поза деталями, сховані, завеликі або 0 копій.", count(l.stayed, OBJECTS)));
         }
         if l.late {
-            note(ui, "Час вийшов: довший пошук може дати щільніше.");
+            note(ui, tr("Час вийшов: довший пошук може дати щільніше."));
         }
         if !fresh {
-            ui.label(RichText::new("Креслення змінилося: числа застаріли.").color(p.bad));
+            ui.label(RichText::new(tr("Креслення змінилося: числа застаріли.")).color(p.bad));
         }
         ui.horizontal(|ui| {
-            if !l.left.is_empty() && ui.add_enabled(fresh, Button::new("Вибрати завеликі")).clicked() {
+            if !l.left.is_empty() && ui.add_enabled(fresh, Button::new(tr("Вибрати завеликі"))).clicked() {
                 o.select(l.left.clone());
                 o.focus = o.summary.as_ref().and_then(|s| s.bounds);
             }
-            if ui.button("Прибрати рамки").on_hover_text("У файл рамки не потрапляють").clicked() {
+            if ui.button(tr("Прибрати рамки")).on_hover_text(tr("У файл рамки не потрапляють")).clicked() {
                 o.laid = Laid::default();
             }
         });
@@ -218,7 +218,7 @@ impl App {
             |_| false,
             |ui, i| {
                 let s = &l.sheets[i].1;
-                ui.label(RichText::new(format!("Аркуш {}", i + 1)).strong());
+                ui.label(RichText::new(tf!("Аркуш {}", i + 1)).strong());
                 ui.label(count(s.parts, PARTS));
                 right(ui, format!("{} %", percent(s.fill)));
             },
@@ -238,11 +238,11 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(RichText::new(count(copies.len(), PARTS)).strong());
             ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                let shown = if copies.iter().all(|c| *c == copies[0]) { copies[0].to_string() } else { "різна".into() };
-                if let Some(n) = field(ui, "Копій кожної", &shown, 46.0).and_then(|t| amount(&t)) {
+                let shown = if copies.iter().all(|c| *c == copies[0]) { copies[0].to_string() } else { tr("різна").into() };
+                if let Some(n) = field(ui, tr("Копій кожної"), &shown, 46.0).and_then(|t| amount(&t)) {
                     copies.fill(n);
                 }
-                ui.label(RichText::new("Копій кожної").color(p.weak)).on_hover_text("0 — деталь лишиться на місці");
+                ui.label(RichText::new(tr("Копій кожної")).color(p.weak)).on_hover_text(tr("0 — деталь лишиться на місці"));
             });
         });
         let clicked = rows(
@@ -255,7 +255,7 @@ impl App {
                 ui.label(RichText::new((i + 1).to_string()).strong());
                 ui.label(size(b.width(), b.height()));
                 ui.with_layout(egui::Layout::right_to_left(Align::Center), |ui| {
-                    if let Some(n) = field(ui, &format!("Копій деталі {}", i + 1), &copies[i].to_string(), 46.0).and_then(|t| amount(&t)) {
+                    if let Some(n) = field(ui, &tf!("Копій деталі {}", i + 1), &copies[i].to_string(), 46.0).and_then(|t| amount(&t)) {
                         copies[i] = n;
                     }
                 });

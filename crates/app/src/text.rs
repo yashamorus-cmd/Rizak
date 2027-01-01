@@ -1,12 +1,16 @@
 //! Слова й числа для людини.
-use rizak_core::{Kind, Shape};
+use rizak_core::{Kind, Shape, plural, tf, tr};
 use std::path::Path;
 
-/// Число для людини: до тисячних, без зайвих нулів, з комою.
+/// Число для людини: до тисячних, без зайвих нулів; українською — з комою, англійською — з крапкою.
 pub fn num(v: f64) -> String {
     let s = format!("{v:.3}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s == "-0" { "0".into() } else { s.replace('.', ",") }
+    match (s, rizak_core::lang()) {
+        ("-0", _) => "0".into(),
+        (_, rizak_core::Lang::Uk) => s.replace('.', ","),
+        _ => s.into(),
+    }
 }
 
 /// Відсотки: одного знака після коми досить.
@@ -16,18 +20,12 @@ pub fn percent(v: f64) -> String {
 
 /// Число з поля вводу: і крапка, і кома.
 pub fn parse_num(s: &str) -> Option<f64> {
-    s.replace(',', ".").replace("мм", "").trim().parse().ok().filter(|v: &f64| v.is_finite())
+    s.replace(',', ".").replace("мм", "").replace("mm", "").trim().parse().ok().filter(|v: &f64| v.is_finite())
 }
 
 /// «1 отвір», «3 отвори», «5 отворів».
-pub fn count(n: usize, [one, few, many]: [&str; 3]) -> String {
-    let word = match (n % 10, n % 100) {
-        (_, 11..=14) => many,
-        (1, _) => one,
-        (2..=4, _) => few,
-        _ => many,
-    };
-    format!("{n} {word}")
+pub fn count(n: usize, forms: [&'static str; 3]) -> String {
+    format!("{n} {}", plural(n, forms))
 }
 
 pub const OBJECTS: [&str; 3] = ["об'єкт", "об'єкти", "об'єктів"];
@@ -35,7 +33,7 @@ pub const OBJECTS: [&str; 3] = ["об'єкт", "об'єкти", "об'єктів
 pub const PARTS: [&str; 3] = ["деталь", "деталі", "деталей"];
 
 pub fn size(w: f64, h: f64) -> String {
-    format!("{} × {} мм", num(w), num(h))
+    tf!("{} × {} мм", num(w), num(h))
 }
 
 pub fn file_name(p: &Path) -> String {
@@ -44,13 +42,13 @@ pub fn file_name(p: &Path) -> String {
 
 pub fn describe(s: &Shape) -> String {
     match s {
-        Shape::Line { .. } => "Відрізок".into(),
-        Shape::Arc { r, .. } => format!("Дуга R {}", num(*r)),
-        Shape::Circle { r, .. } => format!("Коло Ø {}", num(r * 2.0)),
-        Shape::Ellipse { .. } => "Еліпс".into(),
-        Shape::Path { closed: true, .. } => "Замкнена ламана".into(),
-        Shape::Path { .. } => "Незамкнена ламана".into(),
-        Shape::Spline(_) => "Крива".into(),
+        Shape::Line { .. } => tr("Відрізок").into(),
+        Shape::Arc { r, .. } => tf!("Дуга R {}", num(*r)),
+        Shape::Circle { r, .. } => tf!("Коло Ø {}", num(r * 2.0)),
+        Shape::Ellipse { .. } => tr("Еліпс").into(),
+        Shape::Path { closed: true, .. } => tr("Замкнена ламана").into(),
+        Shape::Path { .. } => tr("Незамкнена ламана").into(),
+        Shape::Spline(_) => tr("Крива").into(),
     }
 }
 
@@ -81,7 +79,7 @@ mod tests {
     #[test]
     fn numbers_for_people() {
         assert_eq!([num(10.0), num(0.1234), num(-0.0001), num(1200.5), num(100.0)], ["10", "0,123", "0", "1200,5", "100"]);
-        assert_eq!([parse_num("0,1"), parse_num(" 0.25 мм"), parse_num("inf")], [Some(0.1), Some(0.25), None]);
+        assert_eq!([parse_num("0,1"), parse_num(" 0.25 мм"), parse_num("0,5 mm"), parse_num("inf")], [Some(0.1), Some(0.25), Some(0.5), None]);
     }
 
     #[test]

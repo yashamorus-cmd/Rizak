@@ -6,6 +6,7 @@ use crate::panels::{ROW, note, right, rows, swatch};
 use crate::props::field;
 use crate::theme;
 use eframe::egui::{self, Align, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder, Vec2, pos2};
+use rizak_core::tr;
 
 /// Скільки рядків списку видно завжди, хоч би як мало було місця.
 const MIN_ROWS: f32 = 3.0;
@@ -25,13 +26,13 @@ impl App {
         let p = theme::of(ui);
         let Some(o) = &mut self.opened else { return };
         ui.horizontal(|ui| {
-            if ui.button("Показати всі").clicked() {
+            if ui.button(tr("Показати всі")).clicked() {
                 o.show_layers(|_, _| true);
             }
-            if ui.button("Сховати всі").clicked() {
+            if ui.button(tr("Сховати всі")).clicked() {
                 o.show_layers(|_, _| false);
             }
-            if ui.button("Додати").on_hover_text("Новий шар").clicked() {
+            if ui.button(tr("Додати")).on_hover_text(tr("Новий шар")).clicked() {
                 o.add_layer();
             }
         });
@@ -39,8 +40,8 @@ impl App {
         let color = o.doc().layers.get(l).map(|l| l.color);
         if let Some(layer) = o.doc().layers.get(l).cloned() {
             ui.separator();
-            note(ui, "Активний шар");
-            if let Some(name) = field(ui, "Назва шару", &layer.name, f32::INFINITY) {
+            note(ui, tr("Активний шар"));
+            if let Some(name) = field(ui, tr("Назва шару"), &layer.name, f32::INFINITY) {
                 o.rename_layer(l, &name);
             }
             ui.horizontal(|ui| {
@@ -49,17 +50,17 @@ impl App {
                     let (r, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
                     let line = if c == layer.color { Stroke::new(2.0, p.text) } else { Stroke::new(1.0, p.border) };
                     ui.painter().rect(r.shrink(2.0), 4.0, p.layer(c), line, egui::StrokeKind::Outside);
-                    if resp.on_hover_text("Колір шару").clicked() {
+                    if resp.on_hover_text(tr("Колір шару")).clicked() {
                         o.color_layer(l, c);
                     }
                 }
             });
             ui.horizontal(|ui| {
-                if ui.add_enabled(o.visible[l] && !o.scene.layers[l].is_empty(), egui::Button::new("Вибрати все")).clicked() {
+                if ui.add_enabled(o.visible[l] && !o.scene.layers[l].is_empty(), egui::Button::new(tr("Вибрати все"))).clicked() {
                     o.select(o.scene.layers[l].clone());
                 }
-                let tip = "Видалити можна лише порожній шар";
-                if ui.add_enabled(o.can_remove_layer(l), egui::Button::new("Видалити")).on_disabled_hover_text(tip).clicked() {
+                let tip = tr("Видалити можна лише порожній шар");
+                if ui.add_enabled(o.can_remove_layer(l), egui::Button::new(tr("Видалити"))).on_disabled_hover_text(tip).clicked() {
                     o.remove_layer(l);
                 }
             });
@@ -90,13 +91,13 @@ impl App {
                 |l| l == o.active,
                 |ui, l| {
                     let mut on = o.visible[l];
-                    if ui.checkbox(&mut on, "").on_hover_text("Показати або сховати").changed() {
+                    if ui.checkbox(&mut on, "").on_hover_text(tr("Показати або сховати")).changed() {
                         toggle = Some(l);
                     }
                     swatch(ui, p.layer(doc.layers[l].color));
                     let color = doc.layers[l].color;
                     let job = self.jobs.of(color);
-                    let work = if self.jobs.skipped(color) && !job.name().is_empty() { "без виводу".into() } else { numbered(self.jobs.turn(color), job.name()) };
+                    let work = if self.jobs.skipped(color) && !job.name().is_empty() { tr("без виводу").into() } else { numbered(self.jobs.turn(color), job.name()) };
                     right(ui, format!("{work}   {}", o.scene.layers[l].len()));
                     let place = Rect::from_min_max(pos2(ui.min_rect().left() + 58.0, ui.max_rect().top()), pos2(ui.max_rect().right() - 142.0, ui.max_rect().bottom()));
                     let name = RichText::new(&doc.layers[l].name).color(if on { p.text } else { p.weak });

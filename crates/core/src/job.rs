@@ -4,7 +4,7 @@ use crate::contour::{contours, duplicates, outline};
 use crate::edit::corner;
 use crate::leads::{Fence, Leads, Led, lead};
 use crate::parts::early;
-use crate::{Anchor, Bounds, Document, Pt, pt};
+use crate::{Anchor, Bounds, Document, Pt, pt, tf, tr};
 
 /// Відхилення відрізків від кривої, мм.
 const CURVE_TOL: f64 = 0.005;
@@ -100,17 +100,17 @@ impl Task {
 
 fn check(name: &str, m: &LaserMode) -> Result<(), String> {
     let wrong = if !(m.speed > 0.0 && m.speed.is_finite()) {
-        "швидкість має бути більшою за 0"
+        tr("швидкість має бути більшою за 0")
     } else if !(m.power > 0.0 && m.power <= MAX_POWER) {
-        "потужність має бути більшою за 0 і до 100 %"
+        tr("потужність має бути більшою за 0 і до 100 %")
     } else if !(0.0..=m.power).contains(&m.min_power) {
-        "мінімальна потужність має бути від 0 до максимальної"
+        tr("мінімальна потужність має бути від 0 до максимальної")
     } else if m.passes == 0 {
-        "проходи — щонайменше один"
+        tr("проходи — щонайменше один")
     } else {
         return Ok(());
     };
-    Err(format!("«{name}»: {wrong}"))
+    Err(tf!("«{}»: {}", name, wrong))
 }
 
 /// Додає ламану до проходів; якщо вона продовжує попередню — промінь не вимикаємо. true — почався новий прохід.
@@ -209,13 +209,13 @@ pub fn task(doc: &Document, layers: &[Option<LayerJob>], field: Option<Pt>, anch
             Ok,
         )?;
         if !o.shape.is_finite() {
-            return Err(format!("«{}»: у фігури неправильні координати", doc.layers[o.layer].name));
+            return Err(tf!("«{}»: у фігури неправильні координати", doc.layers[o.layer].name));
         }
-        j.leads.check().map_err(|e| format!("«{}»: {e}", doc.layers[o.layer].name))?;
+        j.leads.check().map_err(|e| tf!("«{}»: {}", doc.layers[o.layer].name, e))?;
         let line = o.shape.flatten(CURVE_TOL);
         points += line.len();
         if points > MAX_POINTS {
-            return Err("Завдання завелике для верстата: розділіть креслення".into());
+            return Err(tr("Завдання завелике для верстата: розділіть креслення").into());
         }
         if length(&line) < JOIN {
             dots += 1;
@@ -235,11 +235,11 @@ pub fn task(doc: &Document, layers: &[Option<LayerJob>], field: Option<Pt>, anch
     }
     let tight = add_leads(doc, layers, &mut stages, &solid, &home);
     let stages: Vec<Stage> = stages.into_iter().map(|s| s.1).filter(|s| !s.strokes.is_empty()).collect();
-    let bounds = Bounds::of(stages.iter().flat_map(|s| s.strokes.iter().flatten().copied())).ok_or("Немає чого різати")?;
+    let bounds = Bounds::of(stages.iter().flat_map(|s| s.strokes.iter().flatten().copied())).ok_or(tr("Немає чого різати"))?;
     if let Some(f) = field
         && !(Bounds { min: pt(0.0, 0.0), max: f }.contains(bounds.min, JOIN) && Bounds { min: pt(0.0, 0.0), max: f }.contains(bounds.max, JOIN))
     {
-        return Err("Креслення виходить за межі поля".into());
+        return Err(tr("Креслення виходить за межі поля").into());
     }
     let used = members.concat();
     let made = Document { layers: doc.layers.clone(), objects: used.iter().map(|&i| doc.objects[i].clone()).collect() };

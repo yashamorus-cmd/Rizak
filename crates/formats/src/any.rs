@@ -1,6 +1,6 @@
 //! Один вхід для всіх форматів: інтерфейсу не треба знати, як кожен читається.
-use crate::{Import, Level, dxf_layer_renames, looks_like_pdf, read_dxf, read_pdf, read_plt, read_svg, write_dxf, write_plt, write_svg_report};
-use rizak_core::{Document, Shape};
+use crate::{Import, Item, Level, dxf_layer_renames, looks_like_pdf, read_dxf, read_pdf, read_plt, read_svg, units::decimal, write_dxf, write_plt, write_svg_report};
+use rizak_core::{Document, Shape, tf, tr};
 use std::path::Path;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,13 +85,13 @@ impl Format {
     pub fn write(self, doc: &Document) -> Result<Written, String> {
         match self {
             Format::Dxf => {
-                let notes = dxf_layer_renames(doc).into_iter().map(|(a, b)| format!("Шар «{a}» у файлі називається «{b}»")).collect();
+                let notes = dxf_layer_renames(doc).into_iter().map(|(a, b)| tf!("Шар «{}» у файлі називається «{}»", a, b)).collect();
                 Ok(Written { bytes: write_dxf(doc)?, notes })
             }
             Format::Svg => {
                 let (bytes, report) = write_svg_report(doc)?;
-                let place = |layer: &str| if layer.is_empty() { String::new() } else { format!(" — шар «{layer}»") };
-                let notes = report.items.iter().filter(|i| i.level != Level::Note).map(|i| format!("{}{}: {}", i.text, place(&i.layer), i.count)).collect();
+                let line = |i: &Item| if i.layer.is_empty() { format!("{}: {}", i.text, i.count) } else { tf!("{} — шар «{}»: {}", i.text, i.layer, i.count) };
+                let notes = report.items.iter().filter(|i| i.level != Level::Note).map(line).collect();
                 Ok(Written { bytes, notes })
             }
             Format::Plt => {
@@ -101,14 +101,14 @@ impl Format {
                 let curved = doc.objects.iter().filter(shown).filter(|o| !straight(&o.shape)).count();
                 let mut notes = vec![];
                 if hidden > 0 {
-                    notes.push(format!("Сховані шари не записано, щоб плотер їх не вирізав: {hidden}"));
+                    notes.push(tf!("Сховані шари не записано, щоб плотер їх не вирізав: {}", hidden));
                 }
                 if curved > 0 {
-                    notes.push(format!("Дуги й криві записано короткими відрізками з точністю {} мм: {curved}", PLT_TOL.to_string().replace('.', ",")));
+                    notes.push(tf!("Дуги й криві записано короткими відрізками з точністю {} мм: {}", decimal(PLT_TOL.to_string()), curved));
                 }
                 Ok(Written { bytes: write_plt(doc, PLT_TOL)?, notes })
             }
-            Format::Pdf => Err("У PDF Rizak не записує. Збережіть як DXF.".into()),
+            Format::Pdf => Err(tr("У PDF Rizak не записує. Збережіть як DXF.").into()),
         }
     }
 }

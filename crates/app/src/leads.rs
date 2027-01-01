@@ -4,7 +4,7 @@ use crate::panels::note;
 use crate::props::field;
 use crate::text::{num, parse_num};
 use eframe::egui::{self, CollapsingHeader};
-use rizak_core::Leads;
+use rizak_core::{Leads, tf, tr};
 
 pub const TITLE: &str = "Вхід і перемички";
 const IN: &str = "Вхід, мм";
@@ -50,10 +50,10 @@ impl LeadSet {
     /// Одним рядком, лише ввімкнене; порожньо — усе вимкнено.
     pub fn short(&self) -> String {
         let l = self.leads();
-        let mm = |name: &str, v: f64| (v > 0.0).then(|| format!("{name} {}", num(v)));
-        let tabs = (l.tabs > 0).then(|| format!("перемички {} × {}", l.tabs, num(l.tab)));
-        let parts: Vec<String> = [mm("вхід", l.lead_in), mm("вихід", l.lead_out), mm("перекриття", l.overlap), tabs].into_iter().flatten().collect();
-        if parts.is_empty() { String::new() } else { parts.join(" · ") + " мм" }
+        let mm = |text: &str, v: f64| (v > 0.0).then(|| tf!(text, num(v)));
+        let tabs = (l.tabs > 0).then(|| tf!("перемички {} × {}", l.tabs, num(l.tab)));
+        let parts: Vec<String> = [mm("вхід {}", l.lead_in), mm("вихід {}", l.lead_out), mm("перекриття {}", l.overlap), tabs].into_iter().flatten().collect();
+        if parts.is_empty() { String::new() } else { tf!("{} мм", parts.join(" · ")) }
     }
 
     pub fn parse(text: &str) -> LeadSet {
@@ -84,38 +84,38 @@ impl App {
     /// Поля у вкладці «Шари». Діють на всі кольори з роботою «Різати».
     pub fn lead_fields(&mut self, ui: &mut egui::Ui) {
         let (mut l, none) = (self.leads.0, Leads::default());
-        let head = CollapsingHeader::new(TITLE).show_unindented(ui, |ui| {
+        let head = CollapsingHeader::new(tr(TITLE)).show_unindented(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.label("Вхід");
-                if let Some(v) = field(ui, IN, &shown(l.lead_in), WIDE).and_then(|t| length(&t, |v| Leads { lead_in: v, ..none })) {
+                ui.label(tr("Вхід"));
+                if let Some(v) = field(ui, tr(IN), &shown(l.lead_in), WIDE).and_then(|t| length(&t, |v| Leads { lead_in: v, ..none })) {
                     l.lead_in = v;
                 }
-                ui.label("Вихід");
-                if let Some(v) = field(ui, OUT, &shown(l.lead_out), WIDE).and_then(|t| length(&t, |v| Leads { lead_out: v, ..none })) {
+                ui.label(tr("Вихід"));
+                if let Some(v) = field(ui, tr(OUT), &shown(l.lead_out), WIDE).and_then(|t| length(&t, |v| Leads { lead_out: v, ..none })) {
                     l.lead_out = v;
                 }
-                ui.label("мм");
+                ui.label(tr("мм"));
             });
             ui.horizontal(|ui| {
-                ui.label("Перекриття").on_hover_text("Наскільки промінь проходить за місце замикання");
-                if let Some(v) = field(ui, OVERLAP, &shown(l.overlap), WIDE).and_then(|t| length(&t, |v| Leads { overlap: v, ..none })) {
+                ui.label(tr("Перекриття")).on_hover_text(tr("Наскільки промінь проходить за місце замикання"));
+                if let Some(v) = field(ui, tr(OVERLAP), &shown(l.overlap), WIDE).and_then(|t| length(&t, |v| Leads { overlap: v, ..none })) {
                     l.overlap = v;
                 }
-                ui.label("мм");
+                ui.label(tr("мм"));
             });
             ui.horizontal(|ui| {
-                ui.label("Перемички").on_hover_text("Скільки на контур і якої ширини. З ними перекриття не робиться");
-                if let Some(n) = field(ui, TABS, &if l.tabs == 0 { String::new() } else { l.tabs.to_string() }, NARROW).and_then(|t| tabs(&t)) {
+                ui.label(tr("Перемички")).on_hover_text(tr("Скільки на контур і якої ширини. З ними перекриття не робиться"));
+                if let Some(n) = field(ui, tr(TABS), &if l.tabs == 0 { String::new() } else { l.tabs.to_string() }, NARROW).and_then(|t| tabs(&t)) {
                     l.tabs = n;
                 }
                 ui.label("×");
-                if let Some(v) = field(ui, TAB, &shown(l.tab), WIDE).and_then(|t| length(&t, |v| Leads { tab: v, ..none })) {
+                if let Some(v) = field(ui, tr(TAB), &shown(l.tab), WIDE).and_then(|t| length(&t, |v| Leads { tab: v, ..none })) {
                     l.tab = v;
                 }
-                ui.label("мм");
+                ui.label(tr("мм"));
             });
         });
-        head.header_response.on_hover_text("Для всіх ліній «Різати». Порожньо — вимкнено");
+        head.header_response.on_hover_text(tr("Для всіх ліній «Різати». Порожньо — вимкнено"));
         if l != self.leads.0 {
             self.leads = LeadSet(l);
             self.save_settings();

@@ -756,6 +756,22 @@ fn grid_stays_on_the_desk() {
     assert!(ends(&mut w).iter().any(|p| !field.contains(*p)), "без поля сітка всюди");
 }
 
+/// Два вікна Rizak пишуть в один файл налаштувань: кожне додає своє й не затирає чужого.
+#[test]
+fn two_windows_share_the_settings_file() {
+    let file = std::env::temp_dir().join(format!("rizak-two-{}.txt", std::process::id()));
+    let start = || crate::app::App::new(&eframe::egui::Context::default(), None).remember(Some(file.clone()));
+    let (mut a, mut b) = (start(), start());
+    a.take_key(Ok(crate::export::RdKey(0x5a)));
+    b.set_desk(crate::desk::Desk { width: 300.0, ..Default::default() });
+    // друге вікно, записуючи своє, побачило чужу зміну й узяло її до себе
+    assert_eq!((b.rd_key, b.error.take()), (crate::export::RdKey(0x5a), None));
+    a.take_key(Ok(crate::export::RdKey(0x11)));
+    let c = start();
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!((c.rd_key, c.canvas.set.desk.width, a.canvas.set.desk.width), (crate::export::RdKey(0x11), 300.0, 300.0));
+}
+
 #[test]
 fn desk_is_remembered() {
     let dir = std::env::temp_dir().join(format!("rizak-desk-{}", std::process::id()));
@@ -766,7 +782,7 @@ fn desk_is_remembered() {
         w.frame(vec![]);
         w
     };
-    assert!(Window::new().app.settings.is_none(), "решта тестів справжніх налаштувань не чіпає");
+    assert!(Window::new().app.settings.path().is_none(), "решта тестів справжніх налаштувань не чіпає");
     let mut w = start(&file);
     assert!(w.app.canvas.set.desk == Default::default() && !file.exists());
     w.fill("Висота поля", "123,4");
@@ -774,11 +790,14 @@ fn desk_is_remembered() {
     let mut again = start(&file);
     assert_eq!(again.app.canvas.set.desk, crate::desk::Desk { width: 200.0, height: 123.4, show: false });
     assert_eq!(again.opened().view.unwrap().center, pt(100.0, 61.7));
+    // зіпсований файл: типові значення, а людина знає про це й має копію
     std::fs::write(&file, [0xff, 0x00, b'=', 0xfe]).unwrap();
-    assert!(start(&file).app.canvas.set.desk == Default::default() && start(&file).app.error.is_none());
+    assert!(start(&file).app.canvas.set.desk == Default::default() && start(&file).app.error.is_some());
+    assert_eq!(std::fs::read(file.with_extension("txt.bak")).unwrap(), [0xff, 0x00, b'=', 0xfe]);
     let _ = std::fs::remove_dir_all(&dir);
-    // тека недоступна: розмір діє, а людина знає, що він не запам'ятався
+    // файл недоступний: людина знає про це одразу, розмір діє, але нічого не пишеться
     let mut w = start(std::path::Path::new("/dev/null/settings.txt"));
+    assert!(w.app.error.take().is_some_and(|e| e.contains("не запам'ятаються")));
     w.fill("Ширина поля", "50");
-    assert!(w.app.canvas.set.desk.width == 50.0 && w.app.error.is_some());
+    assert!(w.app.canvas.set.desk.width == 50.0 && w.app.error.is_none());
 }

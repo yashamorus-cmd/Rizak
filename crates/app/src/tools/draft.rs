@@ -1,7 +1,7 @@
 //! Фігура, яку зараз малюють: точки, вписані числа й те, що з них виходить.
 use super::{Setup, Tool, compass, every15};
 use crate::text::{num, parse_num, size};
-use rizak_core::{Pt, Shape, Vertex, pt};
+use rizak_core::{Pt, Shape, Vertex, pt, tf};
 
 #[derive(Default)]
 pub struct Draft {
@@ -164,14 +164,14 @@ impl Draft {
     pub fn label(&self, tool: Tool, set: &Setup, aim: Pt) -> Option<String> {
         let way = |a: Pt, b: Pt| {
             let deg = (b - a).angle().to_degrees();
-            format!("{} мм, кут {}°", num(a.dist(b)), num(if deg < -5e-4 { deg + 360.0 } else { deg }))
+            tf!("{} мм, кут {}°", num(a.dist(b)), num(if deg < -5e-4 { deg + 360.0 } else { deg }))
         };
         match (self.figure(tool, set, aim)?, tool) {
             (Shape::Line { a, b }, _) => Some(way(a, b)),
             (_, Tool::Polyline) => Some(way(*self.points.last()?, self.next(tool, aim)?)),
             (Shape::Path { v, .. }, Tool::Polygon | Tool::Star) => Some(format!("R {}", way(self.points[0], v[0].p))),
-            (Shape::Circle { r, .. }, _) => Some(format!("R {} мм, Ø {}", num(r), num(r * 2.0))),
-            (Shape::Arc { r, .. }, _) => Some(format!("R {} мм", num(r))),
+            (Shape::Circle { r, .. }, _) => Some(tf!("R {} мм, Ø {}", num(r), num(r * 2.0))),
+            (Shape::Arc { r, .. }, _) => Some(tf!("R {} мм", num(r))),
             (s, _) => s.bounds().map(|b| size(b.width(), b.height())),
         }
     }

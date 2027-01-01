@@ -3,7 +3,7 @@
 //! Самі відступи, перетини й обхід точки рахує cavalier_contours; накладання контурів — своє, бо cavalier
 //! вміє булеві операції лише для двох простих контурів, без отворів.
 use crate::contour::{Contour, Grid, JOINED, area, contours, duplicates, inside};
-use crate::{Document, Object, Part, Parts, Pt, Shape, Vertex, pt};
+use crate::{Document, Object, Part, Parts, Pt, Shape, Vertex, pt, tf, tr};
 use cavalier_contours::core::math::Vector2;
 use cavalier_contours::polyline::*;
 use cavalier_contours::static_aabb2d_index::{AABB, StaticAABB2DIndex, StaticAABB2DIndexBuilder};
@@ -82,32 +82,32 @@ pub struct KerfStats {
 
 fn check_distance(d: f64, what: &str) -> Result<(), String> {
     match d.abs() {
-        a if !a.is_finite() => Err(format!("{what}: потрібне число")),
-        a if a < 1e-3 => Err(format!("{what}: не може бути меншою за 0,001 мм")),
-        a if a > 1e6 => Err(format!("{what}: завелика")),
+        a if !a.is_finite() => Err(tf!("{}: потрібне число", what)),
+        a if a < 1e-3 => Err(tf!("{}: не може бути меншою за 0,001 мм", what)),
+        a if a > 1e6 => Err(tf!("{}: завелика", what)),
         _ => Ok(()),
     }
 }
 
 fn check_tol(tol: f64) -> Result<(), String> {
-    if (1e-4..=10.0).contains(&tol) { Ok(()) } else { Err("Допуск наближення кривих має бути від 0,0001 до 10 мм".into()) }
+    if (1e-4..=10.0).contains(&tol) { Ok(()) } else { Err(tr("Допуск наближення кривих має бути від 0,0001 до 10 мм").into()) }
 }
 
 fn check_layer(doc: &Document, layer: usize) -> Result<(), String> {
-    if layer < doc.layers.len() { Ok(()) } else { Err(format!("Немає шару з номером {layer}")) }
+    if layer < doc.layers.len() { Ok(()) } else { Err(tf!("Немає шару з номером {}", layer)) }
 }
 
 /// Відступ від вибраних контурів новими об'єктами на шарі layer.
 pub fn offset(doc: &Document, selection: &[usize], layer: usize, o: &OffsetOptions) -> Result<Derived, String> {
-    check_distance(o.distance, "Відстань")?;
+    check_distance(o.distance, tr("Відстань"))?;
     check_tol(o.tol)?;
     check_layer(doc, layer)?;
     if !(1..=MAX_PASSES).contains(&o.passes) {
-        return Err(format!("Кількість проходів — від 1 до {MAX_PASSES}"));
+        return Err(tf!("Кількість проходів — від 1 до {}", MAX_PASSES));
     }
     if o.passes > 1 {
-        check_distance(o.step, "Крок між проходами")?;
-        check_distance(o.distance.abs() + o.step.abs() * o.passes as f64, "Відстань останнього проходу")?;
+        check_distance(o.step, tr("Крок між проходами"))?;
+        check_distance(o.distance.abs() + o.step.abs() * o.passes as f64, tr("Відстань останнього проходу"))?;
     }
     let at = |i: usize| o.distance + (o.step.abs() * i as f64).copysign(o.distance);
     let mut out = Derived::default();
@@ -169,9 +169,9 @@ pub fn offset(doc: &Document, selection: &[usize], layer: usize, o: &OffsetOptio
 /// Креслення для різу шириною width: деталі більші на пів ширини з кожного боку, отвори менші. Гравіювання без змін.
 pub fn kerf(doc: &Document, parts: &Parts, width: f64, tol: f64) -> Result<(Document, KerfStats), String> {
     if width.is_nan() || width <= 0.0 {
-        return Err("Ширина різу має бути більшою за нуль".into());
+        return Err(tr("Ширина різу має бути більшою за нуль").into());
     }
-    check_distance(width / 2.0, "Половина ширини різу")?;
+    check_distance(width / 2.0, tr("Половина ширини різу"))?;
     check_tol(tol)?;
     let mut stats = KerfStats::default();
     // що стає на місце об'єкта: None — він сам
@@ -240,7 +240,7 @@ pub fn boolean(doc: &Document, a: &[usize], b: &[usize], op: BoolOp, layer: usiz
         BoolOp::Subtract => a && !b,
         BoolOp::Exclude => a != b,
     });
-    let pls = pls.ok_or("Не вдалося скласти контури: їхні межі майже збігаються. Зсуньте один із них або виправте креслення")?;
+    let pls = pls.ok_or(tr("Не вдалося скласти контури: їхні межі майже збігаються. Зсуньте один із них або виправте креслення"))?;
     out.objects = pls.iter().map(|p| Object { layer, shape: to_shape(p, origin), groups: vec![] }).collect();
     Ok(out)
 }

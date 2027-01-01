@@ -4,6 +4,7 @@ use crate::dialogs::modal;
 use crate::text::file_name;
 use crate::theme;
 use eframe::egui::{self, Key, Role, TextEdit, WidgetInfo, vec2};
+use rizak_core::{tf, tr};
 use rizak_formats::{Format, pdf_pages, read_any, read_pdf_page};
 use std::path::PathBuf;
 
@@ -43,27 +44,27 @@ pub fn read(path: PathBuf, ask: bool, bytes: Result<Vec<u8>, String>) -> Event {
 impl App {
     pub fn ask_page(&mut self, ctx: &egui::Context) {
         let Some(mut q) = self.pages.take() else { return };
-        let (answer, close) = modal(ctx, "pages", "Яку сторінку відкрити?", |ui| {
+        let (answer, close) = modal(ctx, "pages", tr("Яку сторінку відкрити?"), |ui| {
             let mut enter = false;
             ui.horizontal(|ui| {
                 let r = ui.add(TextEdit::singleline(&mut q.page).desired_width(70.0).char_limit(9).margin(vec2(6.0, 5.0)));
-                r.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Сторінка"));
+                r.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, tr("Сторінка")));
                 if !std::mem::replace(&mut q.shown, true) {
                     r.request_focus();
                 }
                 enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                 let color = if q.chosen().is_some() { theme::of(ui).weak } else { theme::of(ui).bad };
-                ui.colored_label(color, format!("із {}", q.count));
+                ui.colored_label(color, tf!("із {}", q.count));
             });
             ui.horizontal(|ui| {
-                let open = (self.primary(ui, "Відкрити", q.chosen().is_some()) || enter).then(|| q.chosen()).flatten();
-                if ui.button("Скасувати").clicked() { Some(None) } else { open.map(Some) }
+                let open = (self.primary(ui, tr("Відкрити"), q.chosen().is_some()) || enter).then(|| q.chosen()).flatten();
+                if ui.button(tr("Скасувати")).clicked() { Some(None) } else { open.map(Some) }
             })
             .inner
         });
         match answer {
             Some(Some(page)) => {
-                let what = format!("Читаю «{}»…", file_name(&q.path));
+                let what = tf!("Читаю «{}»…", file_name(&q.path));
                 self.background(ctx, Slot::File, what, move || Event::Read { result: read_pdf_page(q.bytes, page), path: q.path, ask: q.ask });
             }
             None if !close => self.pages = Some(q),

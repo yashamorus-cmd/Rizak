@@ -7,7 +7,8 @@ const fn rgb(c: u32) -> Color32 {
 
 pub struct Palette {
     pub dark: bool,
-    /// Єдиний акцент: вибране, активне, головна кнопка.
+    /// Єдиний акцент: вибране, активне, головна кнопка. Бірюза, бо вибране малюється ним поверх креслення:
+    /// помаранчевий, зелений чи чорний сплутали б із кольором роботи станка.
     pub accent: Color32,
     pub on_accent: Color32,
     pub panel: Color32,
@@ -27,36 +28,36 @@ pub struct Palette {
 
 static DARK: Palette = Palette {
     dark: true,
-    accent: rgb(0xff9f45),
-    on_accent: rgb(0x1b1206),
-    panel: rgb(0x1f232a),
-    raised: rgb(0x2b303a),
-    hover: rgb(0x38404c),
-    border: rgb(0x363c47),
-    text: rgb(0xe4e8ee),
-    weak: rgb(0xa0a9b8),
-    good: rgb(0x7ad08a),
-    bad: rgb(0xff7f76),
-    canvas: rgb(0x14171c),
-    outside: rgb(0x0b0d10),
-    grid: [rgb(0x1d2127), rgb(0x2a2f38), rgb(0x515a68)],
+    accent: rgb(0x42d9c8),
+    on_accent: rgb(0x06201d),
+    panel: rgb(0x20262a),
+    raised: rgb(0x2c3439),
+    hover: rgb(0x3a444a),
+    border: rgb(0x414c53),
+    text: rgb(0xe6ebec),
+    weak: rgb(0xb1bcc1),
+    good: rgb(0x8ad17c),
+    bad: rgb(0xff8a80),
+    canvas: rgb(0x171b1e),
+    outside: rgb(0x0e1113),
+    grid: [rgb(0x21272b), rgb(0x323b40), rgb(0x5f6d74)],
 };
 
 static LIGHT: Palette = Palette {
     dark: false,
-    accent: rgb(0xb84d08),
+    accent: rgb(0x00636f),
     on_accent: rgb(0xffffff),
-    panel: rgb(0xf4f5f7),
-    raised: rgb(0xe5e8ec),
-    hover: rgb(0xd7dce3),
-    border: rgb(0xcdd3db),
-    text: rgb(0x1c2129),
-    weak: rgb(0x596373),
-    good: rgb(0x1c7638),
-    bad: rgb(0xc02626),
+    panel: rgb(0xf2f5f5),
+    raised: rgb(0xe2e8e9),
+    hover: rgb(0xd2dbdd),
+    border: rgb(0xbdc9cc),
+    text: rgb(0x172124),
+    weak: rgb(0x4b5a5f),
+    good: rgb(0x2a6b1f),
+    bad: rgb(0xb3261e),
     canvas: rgb(0xffffff),
-    outside: rgb(0xe9ecef),
-    grid: [rgb(0xf0f2f4), rgb(0xe0e4e9), rgb(0xa3acb9)],
+    outside: rgb(0xe7eced),
+    grid: [rgb(0xebefef), rgb(0xd6dddf), rgb(0x93a2a7)],
 };
 
 pub fn palette(dark: bool) -> &'static Palette {
@@ -113,7 +114,7 @@ pub fn install(ctx: &egui::Context) {
             v.extreme_bg_color = p.canvas;
             v.weak_text_color = Some(p.weak);
             v.hyperlink_color = p.accent;
-            v.selection.bg_fill = p.accent.gamma_multiply(0.35);
+            v.selection.bg_fill = p.accent.gamma_multiply(if p.dark { 0.25 } else { 0.35 });
             v.selection.stroke = Stroke::new(1.0, if p.dark { p.accent } else { p.text });
             let w = &mut v.widgets;
             for (w, fill, line) in [
@@ -154,7 +155,12 @@ mod tests {
             for c in [p.text, p.weak, p.accent, p.good, p.bad] {
                 assert!(contrast(c, p.panel) >= 4.5, "{c:?} на {:?}: {}", p.panel, contrast(c, p.panel));
             }
-            assert!(contrast(p.accent, p.on_accent) >= 4.5 && contrast(p.weak, p.raised) >= 4.5);
+            assert!(contrast(p.accent, p.on_accent) >= 4.5);
+            for c in [p.text, p.weak] {
+                for back in [p.raised, p.hover, p.canvas, p.outside] {
+                    assert!(contrast(c, back) >= 4.5, "{c:?} на {back:?}: {}", contrast(c, back));
+                }
+            }
             for c in [[0, 0, 0], [255, 255, 255], [128, 128, 128], [0, 0, 255], [255, 255, 0], [255, 0, 0], [0, 255, 0], [0, 255, 255], [40, 0, 60]] {
                 assert!(contrast(p.layer(c), p.canvas) >= 2.9, "{c:?}: {}", contrast(p.layer(c), p.canvas));
             }

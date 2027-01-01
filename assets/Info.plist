@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Rizak</string>
+	<key>CFBundleDisplayName</key>
+	<string>Rizak</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.yashamorus-cmd.rizak</string>
+	<key>CFBundleExecutable</key>
+	<string>rizak</string>
+	<key>CFBundleIconFile</key>
+	<string>rizak</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@VERSION@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>10.12</string>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+</dict>
+</plist>

@@ -2,7 +2,7 @@
 use crate::contour::{Grid, inside};
 use crate::nodes::cross;
 use crate::parts::Nest;
-use crate::{Bounds, Pt, pt};
+use crate::{Bounds, Pt, pt, tr};
 
 /// Кінці, ближчі за це, мм, — одна точка: верстат рахує в мікрометрах.
 const JOIN: f64 = 1e-3;
@@ -50,17 +50,17 @@ impl Leads {
     pub fn check(&self) -> Result<(), &'static str> {
         let wrong = |v: f64| !(0.0..=MAX_LENGTH).contains(&v);
         if wrong(self.lead_in) {
-            Err("вхід має бути від 0 до 100 мм")
+            Err(tr("вхід має бути від 0 до 100 мм"))
         } else if wrong(self.lead_out) {
-            Err("вихід має бути від 0 до 100 мм")
+            Err(tr("вихід має бути від 0 до 100 мм"))
         } else if wrong(self.overlap) {
-            Err("перекриття має бути від 0 до 100 мм")
+            Err(tr("перекриття має бути від 0 до 100 мм"))
         } else if wrong(self.tab) {
-            Err("ширина перемички має бути від 0 до 100 мм")
+            Err(tr("ширина перемички має бути від 0 до 100 мм"))
         } else if self.tabs > MAX_TABS {
-            Err("перемичок має бути не більше 99")
+            Err(tr("перемичок має бути не більше 99"))
         } else if self.tabs > 0 && self.tab == 0.0 {
-            Err("ширина перемички має бути більшою за 0")
+            Err(tr("ширина перемички має бути більшою за 0"))
         } else {
             Ok(())
         }

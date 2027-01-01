@@ -3,7 +3,7 @@ use crate::opened::Opened;
 use eframe::egui::{Pos2, Rect};
 use rizak_core::{
     Document, Edited, Node, NodeKind, Pt, Shape, break_node, chamfer, close_path, delete_node, fillet, insert_node, knife, move_node, move_nodes, nearest, nodes, replace,
-    set_start, trim,
+    set_start, tf, tr, trim,
 };
 use std::sync::Arc;
 
@@ -129,7 +129,7 @@ impl NodeEdit {
     pub fn insert(&mut self, o: &mut Opened, p: Pt) {
         let Some(s) = self.shape(o) else { return };
         let Some(hit) = nearest(s, p) else {
-            o.failed = Some("На еліпсах і складних кривих вузлів додати не можна.".into());
+            o.failed = Some(tr("На еліпсах і складних кривих вузлів додати не можна.").into());
             return;
         };
         if let Some(s) = insert_node(s, hit.seg, hit.t) {
@@ -156,18 +156,18 @@ impl NodeEdit {
     fn result(&self, s: &Shape, act: NodeAct, size: f64) -> Result<(Vec<Shape>, Option<String>), String> {
         let mut ids: Vec<usize> = self.ids.iter().copied().filter(|&i| matches!(self.list[i].kind, NodeKind::End | NodeKind::Vertex)).collect();
         ids.sort_unstable();
-        let one = || if let [i] = ids[..] { Ok(i) } else { Err("Виберіть одну вершину контуру.".to_owned()) };
+        let one = || if let [i] = ids[..] { Ok(i) } else { Err(tr("Виберіть одну вершину контуру.").to_owned()) };
         let whole = |s: Option<Shape>, why: &str| s.map(|s| (vec![s], None)).ok_or(why.to_owned());
         match act {
-            NodeAct::Close => whole(close_path(s), "Замкнути не можна: контур уже замкнений або це відрізок."),
-            NodeAct::Start => whole(set_start(s, one()?), "Початок різу можна вибрати лише на замкненому контурі."),
-            NodeAct::Break => break_node(s, one()?).map(|v| (v, None)).ok_or("Тут розірвати не можна: це кінець лінії або крива.".into()),
-            _ if ids.is_empty() => Err("Виберіть вершини контуру.".into()),
+            NodeAct::Close => whole(close_path(s), tr("Замкнути не можна: контур уже замкнений або це відрізок.")),
+            NodeAct::Start => whole(set_start(s, one()?), tr("Початок різу можна вибрати лише на замкненому контурі.")),
+            NodeAct::Break => break_node(s, one()?).map(|v| (v, None)).ok_or(tr("Тут розірвати не можна: це кінець лінії або крива.").into()),
+            _ if ids.is_empty() => Err(tr("Виберіть вершини контуру.").into()),
             NodeAct::Delete => {
                 let mut s = s.clone();
                 // з кінця, щоб номери решти не зсувалися
                 for &i in ids.iter().rev() {
-                    match delete_node(&s, i).ok_or("Цей вузол прибрати не можна.")?.pop() {
+                    match delete_node(&s, i).ok_or(tr("Цей вузол прибрати не можна."))?.pop() {
                         Some(left) => s = left,
                         None => return Ok((vec![], None)),
                     }
@@ -186,8 +186,8 @@ impl NodeEdit {
                 }
                 const WHY: &str = "Кут має бути між двома прямими, а сторони — достатньо довгі.";
                 match done {
-                    0 => Err(WHY.into()),
-                    n if n < ids.len() => Ok((vec![s], Some(format!("Зроблено кутів: {n} із {}. {WHY}", ids.len())))),
+                    0 => Err(tr(WHY).into()),
+                    n if n < ids.len() => Ok((vec![s], Some(tf!("Зроблено кутів: {} із {}. {}", n, ids.len(), tr(WHY))))),
                     _ => Ok((vec![s], None)),
                 }
             }

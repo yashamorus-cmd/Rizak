@@ -24,7 +24,7 @@ impl Rng {
 }
 
 fn check_all(cases: usize, mut f: impl FnMut(usize, &mut Rng) -> Result<(), String>) {
-    let mut r = Rng(0x6A0_0F_5EED);
+    let mut r = Rng(0x6A00_F5EED);
     let mut fails = vec![];
     for c in 0..cases {
         if let Err(e) = f(c, &mut r) {
@@ -122,13 +122,13 @@ fn nested_group_unwinds_one_level_at_a_time() {
         let inner = group(&d, &[0, 1]).map_err(|e| e.to_string())?;
         let outer = group(&inner.doc, &[0, 1, 2]).map_err(|e| format!("зовнішня група: {e}"))?;
         // у кожного з перших трьох дві групи, у решти нуль
-        for i in 0..3 {
-            if outer.doc.objects[i].groups.len() != if i < 2 { 2 } else { 1 } {
-                return Err(format!("рівні у об'єкта {i}: {:?}", outer.doc.objects[i].groups));
+        for (i, o) in outer.doc.objects.iter().enumerate().take(3) {
+            if o.groups.len() != if i < 2 { 2 } else { 1 } {
+                return Err(format!("рівні у об'єкта {i}: {:?}", o.groups));
             }
         }
         let once = ungroup(&outer.doc, &[0, 1, 2]).map_err(|e| e.to_string())?;
-        if once.doc.objects[0].groups != inner.doc.objects[0].groups || once.doc.objects[2].groups.len() != 0 {
+        if once.doc.objects[0].groups != inner.doc.objects[0].groups || !once.doc.objects[2].groups.is_empty() {
             return Err(format!("після одного розгрупування: {:?}", groups_of(&once.doc)));
         }
         let twice = ungroup(&once.doc, &[0, 1]).map_err(|e| e.to_string())?;
@@ -305,7 +305,7 @@ fn copies_get_their_own_groups() {
         let copies_n = cols * rows - 1;
         // перші два — оригінал; інші 2·copies_n — копії
         let made: Vec<u32> = e.doc.objects[2..].iter().filter_map(|o| o.groups.last().copied()).collect();
-        if made.iter().any(|&g| g == 1) {
+        if made.contains(&1) {
             return Err("копія лишилась у початковій групі".into());
         }
         let per_copy: BTreeSet<u32> = made.iter().copied().collect();

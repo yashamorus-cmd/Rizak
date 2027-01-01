@@ -4,7 +4,7 @@
 //! зловмисний файл може зайняти всю пам'ять ще до того, як ми щось перевіримо.
 use crate::{Import, Item, Level, Report, Units};
 use flate2::read::ZlibDecoder;
-use rizak_core::{Affine, Document, Layer, Object, Pt, Shape, Spline, Vertex, pt};
+use rizak_core::{Affine, Document, Layer, Object, Pt, Shape, Spline, Vertex, pt, tf, tr};
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
@@ -19,6 +19,8 @@ const MAX_UNPACKED: usize = 256 << 20;
 const MAX_FILTERS: usize = 8;
 /// Скільки значень можна розібрати поза вмістом сторінки: `[0 0 0 …` займає в пам'яті у двадцять разів більше, ніж у файлі.
 const MAX_VALUES: usize = 5_000_000;
+/// Рядків у стиснених таблицях об'єктів: більше об'єктів не дозволяє й сам стандарт PDF 1.7 (додаток C).
+const MAX_ENTRIES: usize = 8_388_607;
 /// Значень в одній команді вмісту.
 const MAX_ARGS: usize = 200_000;
 const MAX_NESTING: usize = 64;
@@ -51,7 +53,7 @@ pub fn looks_like_pdf(bytes: &[u8]) -> bool {
 /// Скільки сторінок у файлі.
 pub fn pdf_pages(bytes: &[u8]) -> Result<usize, String> {
     open(bytes, |f| match f.pages(0)?.0 {
-        0 => Err(NO_PAGES.into()),
+        0 => Err(tr(NO_PAGES).into()),
         n => Ok(n),
     })
 }
@@ -66,7 +68,7 @@ pub fn read_pdf_page(bytes: Vec<u8>, page: usize) -> Result<Import, String> {
     open(&bytes, |f| {
         let (count, found) = f.pages(page)?;
         let Some(found) = found else {
-            return Err(if count == 0 { NO_PAGES.into() } else { format!("У файлі немає сторінки {page}: усього сторінок {count}.") });
+            return Err(if count == 0 { tr(NO_PAGES).into() } else { tf!("У файлі немає сторінки {}: усього сторінок {}.", page, count) });
         };
         Reader::new(f).run(&found, page, count)
     })
@@ -83,13 +85,13 @@ fn open<T>(bytes: &[u8], read: impl Fn(&File) -> Result<T, String>) -> Result<T,
         // C5 D0 D3 C6 — PostScript із картинкою для попереднього перегляду
         let postscript = bytes.starts_with(&[0xc5, 0xd0, 0xd3, 0xc6]) || bytes[..bytes.len().min(1024)].windows(4).any(|w| w == b"%!PS");
         return Err(if postscript {
-            "Це PostScript (старий файл Illustrator або EPS), його Rizak не читає. Відкрийте файл в Illustrator і збережіть з позначкою «Створити файл, сумісний із PDF» або експортуйте в PDF чи SVG.".into()
+            tr("Це PostScript (старий файл Illustrator або EPS), його Rizak не читає. Відкрийте файл в Illustrator і збережіть з позначкою «Створити файл, сумісний із PDF» або експортуйте в PDF чи SVG.").into()
         } else {
-            "Це не PDF: у файлі немає заголовка %PDF.".into()
+            tr("Це не PDF: у файлі немає заголовка %PDF.").into()
         });
     };
     if bytes.len() > MAX_FILE {
-        return Err(format!("Файл завеликий: понад {} МБ.", MAX_FILE >> 20));
+        return Err(tf!("Файл завеликий: понад {} МБ.", MAX_FILE >> 20));
     }
     // файл чужий: збій має стати повідомленням, а не падінням програми
     catch_unwind(AssertUnwindSafe(|| {
@@ -100,11 +102,11 @@ fn open<T>(bytes: &[u8], read: impl Fn(&File) -> Result<T, String>) -> Result<T,
             // таблиця об'єктів бреше: шукаємо об'єкти самі й беремо те, що вийшло
             first => match File::open(b, true).and_then(|f| read(&f)) {
                 Ok(v) => Ok(v),
-                Err(e) => first.map(|v| v.0).map_err(|old| if old == LOCKED { old } else { e }),
+                Err(e) => first.map(|v| v.0).map_err(|old| if old == tr(LOCKED) { old } else { e }),
             },
         }
     }))
-    .unwrap_or_else(|_| Err(BROKEN.into()))
+    .unwrap_or_else(|_| Err(tr(BROKEN).into()))
 }
 
 const LOCKED: &str = "Файл захищено шифруванням: Rizak такі не читає. Збережіть копію без пароля й обмежень і відкрийте її.";
@@ -414,6 +416,9 @@ enum Entry {
 /// Розпакований потік об'єктів: дані й де в них кожен об'єкт.
 type Pack = Rc<(Rc<Vec<u8>>, Vec<(u32, usize)>)>;
 
+/// Розпакований вміст потоку або чому його немає.
+type Unpacked = Result<Rc<Vec<u8>>, String>;
+
 struct File<'a> {
     b: &'a [u8],
     xref: HashMap<u32, Entry>,
@@ -428,7 +433,7 @@ struct File<'a> {
     unpacked: Cell<usize>,
     cache: RefCell<HashMap<u32, Obj>>,
     packs: RefCell<HashMap<u32, Option<Pack>>>,
-    streams: RefCell<HashMap<usize, Result<Rc<Vec<u8>>, String>>>,
+    streams: RefCell<HashMap<usize, Unpacked>>,
     loading: RefCell<Vec<u32>>,
     start: Instant,
 }
@@ -459,10 +464,10 @@ impl<'a> File<'a> {
         if rebuild {
             f.scan();
         } else {
-            f.tables().ok_or(BROKEN)?;
+            f.tables().ok_or(tr(BROKEN))?;
         }
         if f.trailer.contains_key("Encrypt") {
-            return Err(LOCKED.into());
+            return Err(tr(LOCKED).into());
         }
         Ok(f)
     }
@@ -530,9 +535,13 @@ impl<'a> File<'a> {
         let whole = [Obj::Num(0.0), Obj::Num(u32::MAX as f64)];
         let index = d.get("Index").map_or(&whole[..], Obj::items);
         let mut rows = data.chunks_exact(size);
-        for range in index.chunks_exact(2) {
-            let (first, count) = (range[0].index()?, range[1].index()?);
+        for [first, count] in index.as_chunks().0 {
+            let (first, count) = (first.index()?, count.index()?);
             for (i, row) in rows.by_ref().take(count).enumerate() {
+                // сотні кілобайтів стиснених нулів — це сотні мільйонів рядків, а кожен займає місце
+                if self.xref.len() >= MAX_ENTRIES {
+                    return None;
+                }
                 let (x, y) = (field(&row[a..a + b]), field(&row[a + b..]));
                 let entry = match if a == 0 { 1 } else { field(&row[..a]) } {
                     0 => Entry::Free,
@@ -702,8 +711,8 @@ impl<'a> File<'a> {
     }
 
     /// Розпакований вміст потоку.
-    fn data(&self, o: &Obj) -> Result<Rc<Vec<u8>>, String> {
-        let &Obj::Stream(ref d, from, to) = o else { return Err("немає вмісту".into()) };
+    fn data(&self, o: &Obj) -> Unpacked {
+        let &Obj::Stream(ref d, from, to) = o else { return Err(tr("немає вмісту").into()) };
         if let Some(v) = self.streams.borrow().get(&from) {
             return v.clone();
         }
@@ -719,8 +728,10 @@ impl<'a> File<'a> {
         let list = |o: Obj| if let Obj::Arr(v) = &o { v.iter().map(|o| self.get(o)).collect() } else { vec![o] };
         let (filters, params) = (list(either("Filter", "F")), list(either("DecodeParms", "DP")));
         if filters.len() > MAX_FILTERS {
-            return Err(BOMB.into());
+            return Err(tr(BOMB).into());
         }
+        // скільки байтів ще не враховано в загальній межі: inflate, lzw і run_length рахують свої самі
+        let mut raw = range.len();
         let mut data = std::borrow::Cow::Borrowed(&self.b[range]);
         for (i, f) in filters.iter().enumerate() {
             let p = params.get(i).and_then(Obj::dict);
@@ -729,27 +740,30 @@ impl<'a> File<'a> {
                 "" | "Crypt" => continue,
                 "FlateDecode" | "Fl" => self.inflate(&data)?,
                 "LZWDecode" | "LZW" => self.lzw(&data, param("EarlyChange", 1) != 0)?,
-                "ASCII85Decode" | "A85" => ascii85(&data),
-                "ASCIIHexDecode" | "AHx" => unhex(&data[..data.iter().position(|&c| c == b'>').unwrap_or(data.len())]),
+                "ASCII85Decode" | "A85" => self.ascii85(&data)?,
+                "ASCIIHexDecode" | "AHx" => {
+                    let v = unhex(&data[..data.iter().position(|&c| c == b'>').unwrap_or(data.len())]);
+                    self.spend(v.len())?;
+                    v
+                }
                 "RunLengthDecode" | "RL" => self.run_length(&data)?,
-                f => return Err(format!("дані стиснено способом {}, якого Rizak не знає", f.chars().take(30).collect::<String>())),
+                f => return Err(tf!("дані стиснено способом {}, якого Rizak не знає", f.chars().take(30).collect::<String>())),
             };
+            raw = 0;
             data = match param("Predictor", 1) {
                 0 | 1 => next,
-                kind => unpredict(next, kind, param("Colors", 1), param("BitsPerComponent", 8), param("Columns", 1)).ok_or("дані сторінки пошкоджено")?,
+                kind => unpredict(next, kind, param("Colors", 1), param("BitsPerComponent", 8), param("Columns", 1)).ok_or(tr("дані сторінки пошкоджено"))?,
             }
             .into();
         }
         // нестиснені дані теж рахуємо: на один потік можуть посилатися мільйон разів
-        if filters.is_empty() {
-            self.spend(data.len())?
-        }
+        self.spend(raw)?;
         Ok(data.into_owned())
     }
     fn spend(&self, n: usize) -> Result<(), String> {
         let left = self.unpacked.get().checked_sub(n);
         self.unpacked.set(left.unwrap_or(0));
-        left.map(|_| ()).ok_or(BOMB.into())
+        left.map(|_| ()).ok_or_else(|| tr(BOMB).into())
     }
     fn inflate(&self, data: &[u8]) -> Result<Vec<u8>, String> {
         let mut out = vec![];
@@ -779,9 +793,17 @@ impl<'a> File<'a> {
             }
         }
     }
+    fn ascii85(&self, data: &[u8]) -> Result<Vec<u8>, String> {
+        let out = ascii85(data, self.unpacked.get());
+        self.spend(out.len())?;
+        Ok(out)
+    }
     fn run_length(&self, mut data: &[u8]) -> Result<Vec<u8>, String> {
         let mut out = vec![];
-        while let [n, rest @ ..] = data {
+        // кожні два байти дають до 128, тож межу перевіряємо дорогою, а не наприкінці
+        while let [n, rest @ ..] = data
+            && out.len() <= self.unpacked.get()
+        {
             data = match n {
                 128 => break,
                 0..=127 => {
@@ -806,7 +828,7 @@ impl<'a> File<'a> {
         let root = self.key(&self.trailer, "Root");
         let pages = root.dict().and_then(|d| d.get("Pages")).cloned();
         let mut stack: Vec<(Obj, Rc<Dict>)> = pages.map(|p| (p, Rc::default())).into_iter().collect();
-        let mut seen = HashSet::new();
+        let (mut seen, mut left) = (HashSet::new(), MAX_VALUES);
         while let Some((o, up)) = stack.pop() {
             if let Obj::Ref(n) = o
                 && !seen.insert(n)
@@ -816,6 +838,8 @@ impl<'a> File<'a> {
             let Some(d) = self.get(&o).dict().cloned() else { continue };
             let kids = self.key(&d, "Kids");
             if let Obj::Arr(kids) = &kids {
+                // усі вузли можуть посилатися на один довгий список
+                left = left.checked_sub(kids.len()).ok_or_else(|| tr(BOMB))?;
                 let own: Vec<_> = ["MediaBox", "CropBox", "Rotate", "Resources"].into_iter().filter_map(|k| Some((k.into(), d.get(k)?.clone()))).collect();
                 let mut all = up;
                 if !own.is_empty() {
@@ -858,7 +882,7 @@ impl<'a> File<'a> {
             }
         }
         if count == 0 && self.values.get() == 0 {
-            return Err(BOMB.into());
+            return Err(tr(BOMB).into());
         }
         Ok((count, found))
     }
@@ -893,9 +917,13 @@ fn number_before(b: &[u8], end: usize) -> Option<(u32, usize)> {
     (g < a && s < g && n < s).then(|| Some((std::str::from_utf8(&b[n..s]).ok()?.parse().ok()?, n)))?
 }
 
-fn ascii85(data: &[u8]) -> Vec<u8> {
+/// most — більше байтів не потрібно: літера z дає чотири.
+fn ascii85(data: &[u8], most: usize) -> Vec<u8> {
     let (mut out, mut group, mut n) = (vec![], 0u32, 0);
     for &c in data {
+        if out.len() > most {
+            break;
+        }
         match c {
             b'z' if n == 0 => out.extend([0; 4]),
             b'!'..=b'u' => {
@@ -971,6 +999,9 @@ enum Ink {
     Pattern,
 }
 
+/// Функція особливої фарби: основний колір, значення для 0 і 1, степінь.
+type Mix = (Space, Vec<f64>, Vec<f64>, f64);
+
 #[derive(Clone)]
 enum Space {
     Gray,
@@ -979,8 +1010,8 @@ enum Space {
     Lab,
     Pattern,
     Indexed(Rc<Space>, Rc<[u8]>),
-    /// Особлива фарба (Separation): основний колір, значення для 0 і 1, степінь. Без функції — просто відтінок сірого.
-    Tint(Option<Rc<(Space, Vec<f64>, Vec<f64>, f64)>>),
+    /// Особлива фарба (Separation). Без функції — просто відтінок сірого.
+    Tint(Option<Rc<Mix>>),
     /// Фарба None нічого не малює.
     Nothing,
 }
@@ -1192,7 +1223,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             (r.2 - r.0 > 0.0 && r.3 - r.1 > 0.0 && v.iter().all(|v| v.abs() < 1e9)).then_some(r)
         };
         let media = rect("MediaBox").unwrap_or_else(|| {
-            self.note("У файлі немає розміру сторінки: взято аркуш Letter");
+            self.note(tr("У файлі немає розміру сторінки: взято аркуш Letter"));
             (0.0, 0.0, 612.0, 792.0)
         });
         let cut = rect("CropBox").map(|c| (c.0.max(media.0), c.1.max(media.1), c.2.min(media.2), c.3.min(media.3)));
@@ -1207,7 +1238,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         };
         let k = POINT * f.key(&page.dict, "UserUnit").num().filter(|v| *v > 0.0 && *v < 1e6).unwrap_or(1.0);
         if count > 1 {
-            self.note(&format!("Сторінок у файлі: {count}. Прочитано лише сторінку {number}"));
+            self.note(&tf!("Сторінок у файлі: {}. Прочитано лише сторінку {}", count, number));
         }
         let state = State {
             m: Affine::scale(k, k) * turn * Affine::translate(pt(-b.0, -b.1)),
@@ -1227,20 +1258,20 @@ impl<'f, 'a> Reader<'f, 'a> {
             if let Some(d) = f.get(a).dict()
                 && !matches!(f.key(d, "Subtype").name(), "Link" | "Popup")
             {
-                self.skip("Примітка або поле форми (annotation)", None);
+                self.skip(tr("Примітка або поле форми (annotation)"), None);
             }
         }
         if f.values.get() == 0 {
             self.stop();
         }
         if f.torn.get() {
-            self.add(Level::Changed, "Частину даних пошкоджено: прочитано лише те, що вціліло", None);
+            self.add(Level::Changed, tr("Частину даних пошкоджено: прочитано лише те, що вціліло"), None);
         }
         if f.rebuilt {
-            self.add(Level::Changed, "Файл пошкоджено: його склад відновлено, перевірте, чи все на місці", None);
+            self.add(Level::Changed, tr("Файл пошкоджено: його склад відновлено, перевірте, чи все на місці"), None);
         }
         if self.doc.objects.is_empty() && f.within(&page.dict, "PieceInfo", "Illustrator").is_some() {
-            self.note("Файл Illustrator може бути збережений без вмісту PDF: відкрийте його в Illustrator і збережіть з позначкою «Створити файл, сумісний із PDF»");
+            self.note(tr("Файл Illustrator може бути збережений без вмісту PDF: відкрийте його в Illustrator і збережіть з позначкою «Створити файл, сумісний із PDF»"));
         }
         let items = self.tally.into_iter().map(|((level, text, layer), count)| Item { level, text, layer, count }).collect();
         Ok(Import { doc: self.doc, report: Report { items, seen: self.seen, imported: self.seen - self.skipped, skipped: self.skipped }, units: Some(Units::Mm) })
@@ -1260,9 +1291,9 @@ impl<'f, 'a> Reader<'f, 'a> {
                 self.f.torn.set(self.f.torn.get() || !matches!(o, Obj::Null));
                 continue;
             }
-            let data = self.f.data(&part).map_err(|e| format!("Вміст сторінки не прочитано: {e}"))?;
+            let data = self.f.data(&part).map_err(|e| tf!("Вміст сторінки не прочитано: {}", e))?;
             if out.len() + data.len() > MAX_UNPACKED {
-                return Err(BOMB.into());
+                return Err(tr(BOMB).into());
             }
             out.extend_from_slice(&data);
             out.push(b'\n');
@@ -1277,7 +1308,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         let layer = layer.map_or(String::new(), |l| self.doc.layers[l].name.clone());
         let mut key = (level, text.into(), layer);
         if self.tally.len() >= MAX_ITEMS && !self.tally.contains_key(&key) {
-            key = (level, "Інші зауваження: їх забагато, щоб показати кожне".into(), String::new());
+            key = (level, tr("Інші зауваження: їх забагато, щоб показати кожне").into(), String::new());
         }
         *self.tally.entry(key).or_default() += 1;
     }
@@ -1289,7 +1320,7 @@ impl<'f, 'a> Reader<'f, 'a> {
     fn stop(&mut self) {
         if !self.full {
             self.full = true;
-            self.skip(FULL, None);
+            self.skip(tr(FULL), None);
         }
     }
 
@@ -1320,7 +1351,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             return Some(l);
         }
         let title = if let Obj::Str(s) = f.key(d, "Name") { text(&s) } else { String::new() };
-        let base = if title.is_empty() { "Шар".to_owned() } else { title };
+        let base = if title.is_empty() { tr("Шар").to_owned() } else { title };
         let mut name = base.clone();
         while self.names.contains_key(&name) {
             let k = self.repeats.entry(base.clone()).or_insert(1);
@@ -1331,7 +1362,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         let shown = id.is_none_or(|n| self.on.as_ref().map_or(!self.off.contains(&n), |on| on.contains(&n)));
         self.doc.layers[l].visible = shown && up.is_none_or(|p| self.doc.layers[p].visible);
         if !self.doc.layers[l].visible {
-            self.add(Level::Note, "Шар приховано у файлі: він прочитаний, але не показаний", Some(l));
+            self.add(Level::Note, tr("Шар приховано у файлі: він прочитаний, але не показаний"), Some(l));
         }
         if let Ink::Rgb(rgb) = s.stroke {
             self.doc.layers[l].color = rgb;
@@ -1402,7 +1433,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             return Ink::Pattern;
         }
         if let Space::Tint(None) = space {
-            self.add(Level::Note, "Особливу фарбу показано відтінком сірого", None);
+            self.add(Level::Note, tr("Особливу фарбу показано відтінком сірого"), None);
         }
         space.ink(&args.iter().filter_map(Obj::num).collect::<Vec<_>>())
     }
@@ -1415,12 +1446,15 @@ impl<'f, 'a> Reader<'f, 'a> {
         self.flaw |= v.is_none();
         v
     }
-    /// Контур, який зараз малюємо; після замикання новий починається з тієї самої точки.
-    fn current(&mut self, points: usize) -> Option<&mut Contour> {
+    fn spend(&mut self, points: usize) {
         self.points += points;
         if self.points > MAX_POINTS {
             self.stop();
         }
+    }
+    /// Контур, який зараз малюємо; після замикання новий починається з тієї самої точки.
+    fn current(&mut self, points: usize) -> Option<&mut Contour> {
+        self.spend(points);
         let Some(last) = self.path.last() else {
             self.flaw = true;
             return None;
@@ -1443,7 +1477,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         let mut path = std::mem::take(&mut self.path);
         let (clip, flaw) = (std::mem::take(&mut self.clip), std::mem::take(&mut self.flaw));
         if clip {
-            self.note("Області відсікання (W) не застосовано: фігури взято цілими");
+            self.note(tr("Області відсікання (W) не застосовано: фігури взято цілими"));
         }
         if path.is_empty() && !flaw || clip && !stroke && !fill {
             return;
@@ -1454,13 +1488,13 @@ impl<'f, 'a> Reader<'f, 'a> {
         let drawn = |on: bool, ink: Ink, clear: bool| if on && !clear { ink } else { Ink::None };
         let (stroke, fill) = (drawn(stroke, s.stroke, s.clear.0), drawn(fill, s.fill, s.clear.1));
         let color = match (stroke, fill) {
-            (Ink::None, Ink::None) => return self.skip("Невидима фігура: немає ні обведення, ні заливки", layer),
+            (Ink::None, Ink::None) => return self.skip(tr("Невидима фігура: немає ні обведення, ні заливки"), layer),
             (Ink::Rgb(v), _) | (Ink::None, Ink::Rgb(v)) => v,
             _ => [0; 3],
         };
         let k = s.m.det().abs().sqrt();
         if !(k.is_finite() && k > 1e-12) {
-            return self.skip("Фігуру стиснуто перетворенням у лінію або точку", layer);
+            return self.skip(tr("Фігуру стиснуто перетворенням у лінію або точку"), layer);
         }
         let mut shapes = vec![];
         for mut c in path {
@@ -1469,10 +1503,10 @@ impl<'f, 'a> Reader<'f, 'a> {
             c.shapes(&mut shapes);
         }
         if shapes.is_empty() {
-            return self.skip(if flaw { "Зіпсований контур" } else { "Порожня фігура" }, layer);
+            return self.skip(if flaw { tr("Зіпсований контур") } else { tr("Порожня фігура") }, layer);
         }
         if !shapes.iter().all(Shape::is_finite) {
-            return self.skip("Зіпсовані координати", layer);
+            return self.skip(tr("Зіпсовані координати"), layer);
         }
         if self.doc.objects.len() + shapes.len() > MAX_OBJECTS {
             return self.stop();
@@ -1484,7 +1518,7 @@ impl<'f, 'a> Reader<'f, 'a> {
         if self.painted.insert(layer) {
             self.doc.layers[layer].color = color;
         } else if self.doc.layers[layer].color != color {
-            self.add(Level::Note, "Власний колір об'єктів не збережено: показано колір шару", Some(layer));
+            self.add(Level::Note, tr("Власний колір об'єктів не збережено: показано колір шару"), Some(layer));
         }
         let outlined = stroke != Ink::None;
         for (yes, level, text) in [
@@ -1496,7 +1530,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             (s.wide && outlined, Level::Note, "Товщину ліній не враховано: взято середину лінії"),
         ] {
             if yes {
-                self.add(level, text, Some(layer));
+                self.add(level, tr(text), Some(layer));
             }
         }
         self.seen += 1;
@@ -1507,7 +1541,8 @@ impl<'f, 'a> Reader<'f, 'a> {
 
     fn play(&mut self, data: &[u8], res: &Rc<Dict>, state: State, up: Option<usize>) {
         self.text += data.len();
-        if self.text > self.max_text.max(data.len()) {
+        // час перевіряємо й тут: у форм, коротших за тисячу команд, до перевірки нижче не доходить
+        if self.text > self.max_text.max(data.len()) || self.f.start.elapsed() > MAX_TIME {
             return self.stop();
         }
         let mut l = Lexer::new(data, 0, MAX_ARGS);
@@ -1528,7 +1563,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 Tok::Word(w) => w,
                 Tok::End => {
                     if l.left == 0 {
-                        self.add(Level::Changed, "Вміст сторінки пошкоджено: прочитано лише частину до помилки", None);
+                        self.add(Level::Changed, tr("Вміст сторінки пошкоджено: прочитано лише частину до помилки"), None);
                     }
                     break;
                 }
@@ -1550,7 +1585,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 b"Q" => s = saved.pop().unwrap_or(s),
                 b"cm" => match self.need(&args) {
                     Some([a, b, c, d, e, f]) => s.m = s.m * Affine { a, b, c, d, e, f },
-                    None => self.add(Level::Changed, "Зіпсоване перетворення (cm): частина фігур може стояти не на місці", layer),
+                    None => self.add(Level::Changed, tr("Зіпсоване перетворення (cm): частина фігур може стояти не на місці"), layer),
                 },
                 b"m" => {
                     if let Some([x, y]) = self.need(&args) {
@@ -1587,7 +1622,7 @@ impl<'f, 'a> Reader<'f, 'a> {
                 b"re" => {
                     if let Some([x, y, w, h]) = self.need(&args) {
                         self.start(s.m.apply(pt(x, y)));
-                        self.points += 3;
+                        self.spend(3);
                         let c = self.path.last_mut().unwrap();
                         for (x, y) in [(x + w, y), (x + w, y + h), (x, y + h)] {
                             c.line(s.m.apply(pt(x, y)));
@@ -1622,11 +1657,11 @@ impl<'f, 'a> Reader<'f, 'a> {
                 b"sc" | b"scn" => s.fill = self.ink(&s.fill_space, &args),
                 b"gs" => self.settings(args.last(), res, &mut s, layer),
                 b"Do" => self.draw(args.last().map_or("", Obj::name), res, &s, layer),
-                b"sh" => self.skip("Градієнт (sh)", layer),
+                b"sh" => self.skip(tr("Градієнт (sh)"), layer),
                 b"BI" => {
-                    self.skip("Зображення: растрові картинки не переносяться", layer);
+                    self.skip(tr("Зображення: растрові картинки не переносяться"), layer);
                     if !inline_image(&mut l) {
-                        self.add(Level::Changed, "Вміст сторінки пошкоджено: прочитано лише частину до помилки", None);
+                        self.add(Level::Changed, tr("Вміст сторінки пошкоджено: прочитано лише частину до помилки"), None);
                     }
                 }
                 b"BMC" | b"BDC" if marks.len() >= MAX_STATES => lost_marks += 1,
@@ -1644,14 +1679,14 @@ impl<'f, 'a> Reader<'f, 'a> {
                 b"Tj" | b"TJ" | b"'" | b"\"" => words = true,
                 b"BT" | b"ET" => {
                     if std::mem::take(&mut words) {
-                        self.skip(TEXT, layer);
+                        self.skip(tr(TEXT), layer);
                     }
                 }
                 b"j" | b"J" | b"M" | b"i" | b"ri" | b"BX" | b"EX" | b"MP" | b"DP" | b"d0" | b"d1" => {}
                 b"Tc" | b"Tw" | b"Tz" | b"TL" | b"Tf" | b"Tr" | b"Ts" | b"Td" | b"TD" | b"Tm" | b"T*" => {}
                 w => {
                     let name: String = w.iter().take(20).map(|&c| if c.is_ascii_graphic() { c as char } else { '?' }).collect();
-                    self.add(Level::Changed, format!("Невідома команда у вмісті сторінки ({name}): її пропущено"), layer);
+                    self.add(Level::Changed, tf!("Невідома команда у вмісті сторінки ({}): її пропущено", name), layer);
                 }
             }
             if let Some((stroke, fill, close)) = paint {
@@ -1660,12 +1695,12 @@ impl<'f, 'a> Reader<'f, 'a> {
             args.clear();
         }
         if words {
-            self.skip(TEXT, up);
+            self.skip(tr(TEXT), up);
         }
         // контур, який так і не намалювали: файл обірвано
         if !self.path.is_empty() {
             self.path.clear();
-            self.skip("Незакінчений контур наприкінці вмісту", up);
+            self.skip(tr("Незакінчений контур наприкінці вмісту"), up);
         }
         (self.clip, self.flaw) = (false, false);
     }
@@ -1686,7 +1721,7 @@ impl<'f, 'a> Reader<'f, 'a> {
             s.clear.1 = a <= 0.0;
         }
         if f.key(d, "SMask").dict().is_some() {
-            self.add(Level::Changed, "Маску прозорості не враховано: фігури взято цілими", layer);
+            self.add(Level::Changed, tr("Маску прозорості не враховано: фігури взято цілими"), layer);
         }
     }
 
@@ -1694,28 +1729,29 @@ impl<'f, 'a> Reader<'f, 'a> {
     fn draw(&mut self, name: &str, res: &Rc<Dict>, s: &State, up: Option<usize>) {
         let f = self.f;
         let o = f.within(res, "XObject", name).map_or(Obj::Null, |o| f.get(&o));
-        let &Obj::Stream(ref d, at, _) = &o else { return self.skip("Вкладена форма, якої немає у файлі", up) };
+        let &Obj::Stream(ref d, at, _) = &o else { return self.skip(tr("Вкладена форма, якої немає у файлі"), up) };
         let layer = d.get("OC").and_then(|oc| self.group(oc, name, up, s)).or(up);
         match f.key(d, "Subtype").name() {
             "Form" => {}
-            "Image" => return self.skip("Зображення: растрові картинки не переносяться", layer),
-            _ => return self.skip("Вбудований вміст невідомого виду (XObject)", layer),
+            "Image" => return self.skip(tr("Зображення: растрові картинки не переносяться"), layer),
+            _ => return self.skip(tr("Вбудований вміст невідомого виду (XObject)"), layer),
         }
         if self.stack.contains(&at) {
-            return self.skip("Вкладена форма, що містить сама себе", layer);
+            return self.skip(tr("Вкладена форма, що містить сама себе"), layer);
         }
         if self.stack.len() >= MAX_FORMS {
-            return self.skip(format!("Форми вкладено глибше ніж на {MAX_FORMS} рівнів"), layer);
+            return self.skip(tf!("Форми вкладено глибше ніж на {} рівнів", MAX_FORMS), layer);
         }
         let data = match f.data(&o) {
             Ok(v) => v,
-            Err(e) => return self.skip(format!("Вкладену форму не прочитано: {}", e.trim_end_matches('.')), layer),
+            Err(e) => return self.skip(tf!("Вкладену форму не прочитано: {}", e.trim_end_matches('.')), layer),
         };
         if self.drawn.insert(at) {
             self.max_text = self.max_text.saturating_add(data.len().saturating_mul(9)).min(MAX_TEXT);
         }
         let mut s = s.clone();
-        let v: Vec<f64> = f.key(d, "Matrix").items().iter().filter_map(|o| f.get(o).num()).collect();
+        // зайві числа роблять матрицю зіпсованою, тож весь список не потрібен: його читали б щоразу
+        let v: Vec<f64> = f.key(d, "Matrix").items().iter().take(7).filter_map(|o| f.get(o).num()).collect();
         if let &[a, b, c, d, e, f] = &v[..] {
             s.m = s.m * Affine { a, b, c, d, e, f };
         }

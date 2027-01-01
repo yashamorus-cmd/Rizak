@@ -1,23 +1,20 @@
-//! Звірка зі справжніми файлами RDWorks (github.com/jnweiger/ruida-laser). Через їхню ліцензію в репозиторії їх немає:
-//! теку треба вказати у RIZAK_RD_SAMPLES.
+//! Звірка зі справжніми файлами RDWorks (github.com/jnweiger/ruida-laser). Через їхню ліцензію в репозиторії їх немає,
+//! тож звичайний `cargo test` ці тести пропускає й чесно показує їх як ignored. Запуск зі зразками:
+//! `RIZAK_RD_SAMPLES=<тека> cargo test -p rizak-rd --test samples --test write -- --include-ignored`.
 use rizak_core::pt;
 use rizak_rd::codec::power_from_percent;
 use rizak_rd::*;
-use std::io::Write;
 use std::path::PathBuf;
 
-fn sample(name: &str) -> Option<Vec<u8>> {
-    let Some(dir) = std::env::var_os("RIZAK_RD_SAMPLES") else {
-        // не eprintln!: його cargo ховає, коли тест пройшов
-        let _ = writeln!(std::io::stderr(), "пропущено: {name} — не задано RIZAK_RD_SAMPLES");
-        return None;
-    };
+/// Без теки зразків тест падає, а не «проходить»: пропущена звірка не має виглядати зробленою.
+fn sample(name: &str) -> Vec<u8> {
+    let dir = std::env::var_os("RIZAK_RD_SAMPLES").expect("задайте теку зі зразками RDWorks у RIZAK_RD_SAMPLES");
     let path = PathBuf::from(dir).join(name);
-    Some(std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display())))
+    std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
 }
 
-fn job(name: &str) -> Option<Job> {
-    let data = sample(name)?;
+fn job(name: &str) -> Job {
+    let data = sample(name);
     let file = RdFile::parse(&data).unwrap();
     assert_eq!(file.magic(), 0x88);
     assert_eq!(assemble(file.commands(), file.magic()).unwrap(), data, "{name}: байт у байт");
@@ -30,12 +27,13 @@ fn job(name: &str) -> Option<Job> {
         assert!(m.to.x > a.x - 0.01 && m.to.x < b.x + 0.01 && m.to.y > a.y - 0.01 && m.to.y < b.y + 0.01, "{name}: {m:?}");
     }
     assert!(job.layers.iter().all(|l| l.header == l.body && l.mode == Some(0) && l.air == Some(true)));
-    Some(job)
+    job
 }
 
 #[test]
+#[ignore = "потрібні зразки RDWorks у RIZAK_RD_SAMPLES"]
 fn square_and_triangle() {
-    let Some(job) = job("square_tri_test_rdworks.rd") else { return };
+    let job = job("square_tri_test_rdworks.rd");
     let l = job.layer(0).unwrap();
     assert_eq!((job.layers.len(), l.rgb, l.header.speed), (1, Some([0, 0, 0]), Some(30.0)));
     assert_eq!([l.header.power[0].min, l.header.power[0].max].map(|p| p.unwrap().round()), [40.0, 70.0]);
@@ -49,9 +47,10 @@ fn square_and_triangle() {
 }
 
 #[test]
+#[ignore = "потрібні зразки RDWorks у RIZAK_RD_SAMPLES"]
 fn known_percents() {
-    let Some(job) = job("percent-1-32.rd") else { return };
-    let readme = String::from_utf8(sample("README.txt").unwrap()).unwrap();
+    let job = job("percent-1-32.rd");
+    let readme = String::from_utf8(sample("README.txt")).unwrap();
     let mut seen = 0;
     for line in readme.lines().filter(|l| l.contains("Laser")) {
         let numbers: Vec<usize> = line.split(|c: char| !c.is_ascii_digit()).filter_map(|w| w.parse().ok()).collect();
@@ -70,8 +69,9 @@ fn known_percents() {
 }
 
 #[test]
+#[ignore = "потрібні зразки RDWorks у RIZAK_RD_SAMPLES"]
 fn curves() {
-    let Some(job) = job("Hart.rd") else { return };
+    let job = job("Hart.rd");
     assert_eq!((job.layers.len(), job.moves.len()), (1, 26_282));
     let cut = |cut| job.moves.iter().filter(|m| m.cut == cut).count();
     assert_eq!((cut(false), cut(true)), (160, 26_122));
@@ -79,9 +79,10 @@ fn curves() {
 
 /// Число в DA 01 06 20 — |dx| + |dy| усього різу, цілі мм. Це правило виведене зі зразків, тож тут і доведення.
 #[test]
+#[ignore = "потрібні зразки RDWorks у RIZAK_RD_SAMPLES"]
 fn total_in_the_tail() {
     for (name, want) in [("square_tri_test_rdworks.rd", 330), ("percent-1-32.rd", 4914), ("Hart.rd", 25_186)] {
-        let Some(data) = sample(name) else { return };
+        let data = sample(name);
         let file = RdFile::parse(&data).unwrap();
         let um = |v: f64| (v * 1000.0).round() as i64;
         let moves = file.job().unwrap().moves;
@@ -95,15 +96,17 @@ fn total_in_the_tail() {
 
 /// Попри розширення .rd це текстова нотатка про встановлення RDWorks, тож правильна відповідь — помилка.
 #[test]
+#[ignore = "потрібні зразки RDWorks у RIZAK_RD_SAMPLES"]
 fn text_with_rd_extension_is_refused() {
-    let Some(data) = sample("rdworks-wine.rd") else { return };
+    let data = sample("rdworks-wine.rd");
     assert!(data.is_ascii());
     assert!(RdFile::parse(&data).is_err());
 }
 
 #[test]
+#[ignore = "потрібні зразки RDWorks у RIZAK_RD_SAMPLES"]
 fn two_real_files_differ() {
-    let (Some(a), Some(b)) = (sample("square_tri_test_rdworks.rd"), sample("percent-1-32.rd")) else { return };
+    let (a, b) = (sample("square_tri_test_rdworks.rd"), sample("percent-1-32.rd"));
     let [a, b] = [a, b].map(|d| RdFile::parse(&d).unwrap());
     let c = compare(&a, &b);
     println!("{c}");

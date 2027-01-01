@@ -138,7 +138,7 @@ impl Shape {
     /// Крива з вузлів, як малює перо. Без жодної ручки — звичайна ламана.
     pub fn curve(nodes: &[CurveNode], closed: bool) -> Option<Shape> {
         let n = nodes.len();
-        if n < 2 || n > MAX_POINTS || closed && n < 3 && nodes.iter().all(|k| k.before == k.p && k.after == k.p) {
+        if !(2..=MAX_POINTS).contains(&n) || closed && n < 3 && nodes.iter().all(|k| k.before == k.p && k.after == k.p) {
             return None;
         }
         if nodes.iter().all(|k| k.before == k.p && k.after == k.p) {

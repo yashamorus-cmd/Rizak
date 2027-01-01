@@ -3,7 +3,7 @@ use crate::app::App;
 use crate::props::field;
 use crate::theme;
 use eframe::egui::{self, Checkbox, ComboBox, RichText, Role, Sense, Stroke, TextStyle, WidgetInfo, vec2};
-use rizak_core::{Document, color_name};
+use rizak_core::{Document, color_name, tf, tr};
 
 type Rgb = [u8; 3];
 
@@ -37,7 +37,7 @@ const MORE: f32 = 50.0;
 impl Job {
     /// Порожньо — роботу не вказано.
     pub fn name(self) -> &'static str {
-        JOBS.iter().find(|j| j.0 == self && self != Job::None).map_or("", |j| j.1)
+        JOBS.iter().find(|j| j.0 == self && self != Job::None).map_or("", |j| tr(j.1))
     }
 }
 
@@ -155,26 +155,26 @@ impl App {
         let mut typed = None;
         let mut on = !self.jobs.skipped(color);
         let was = on;
-        let title = |job| JOBS.iter().find(|j| j.0 == job).map_or("", |j| j.1);
+        let title = |job| JOBS.iter().find(|j| j.0 == job).map_or("", |j| tr(j.1));
         ui.horizontal(|ui| {
-            ui.label("Робота");
+            ui.label(tr("Робота"));
             let width = ui.available_width() - 8.0;
             let list = ComboBox::from_id_salt("job").selected_text(title(job)).truncate().width(width).show_ui(ui, |ui| {
                 for (j, name, _) in JOBS {
-                    ui.selectable_value(&mut job, j, name);
+                    ui.selectable_value(&mut job, j, tr(name));
                 }
             });
-            list.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, "Робота"));
-            list.response.on_hover_text("Для всіх шарів цього кольору");
+            list.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, tr("Робота")));
+            list.response.on_hover_text(tr("Для всіх шарів цього кольору"));
         });
         ui.horizontal(|ui| {
-            ui.label("Черга").on_hover_text("1 — першим, порожньо — останнім");
-            typed = field(ui, "Черга", &now.map_or(String::new(), |n| n.to_string()), 34.0).and_then(|t| turn(&t));
+            ui.label(tr("Черга")).on_hover_text(tr("1 — першим, порожньо — останнім"));
+            typed = field(ui, tr("Черга"), &now.map_or(String::new(), |n| n.to_string()), 34.0).and_then(|t| turn(&t));
             if matches!(old, Job::Frame | Job::None) {
                 // такі лінії на верстат не йдуть і без прапорця
-                ui.add_enabled(false, Checkbox::new(&mut false, SEND)).on_disabled_hover_text("Спершу виберіть роботу");
+                ui.add_enabled(false, Checkbox::new(&mut false, tr(SEND))).on_disabled_hover_text(tr("Спершу виберіть роботу"));
             } else {
-                ui.checkbox(&mut on, SEND).on_hover_text("Чи потрапить цей колір у файл станка");
+                ui.checkbox(&mut on, tr(SEND)).on_hover_text(tr("Чи потрапить цей колір у файл станка"));
             }
         });
         if on != was {
@@ -225,7 +225,7 @@ impl App {
         }
         if shown < rows.len() {
             let rest: Vec<&str> = rows[shown..].iter().map(|r| r.1.as_str()).collect();
-            ui.label(RichText::new(format!("ще {}", rest.len())).color(p.weak)).on_hover_text(rest.join("\n"));
+            ui.label(RichText::new(tf!("ще {}", rest.len())).color(p.weak)).on_hover_text(rest.join("\n"));
         }
     }
 }

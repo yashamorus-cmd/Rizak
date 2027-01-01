@@ -4,7 +4,7 @@
 //! Сумнівне — відмова: здогад тут коштує зіпсованого матеріалу.
 use crate::codec::*;
 use crate::read::{Command, MAX_FILE, Step};
-use rizak_core::{LaserMode, Pt, Task};
+use rizak_core::{LaserMode, Pt, Task, tf, tr};
 
 /// Номер шару — 7 біт.
 const MAX_LAYERS: usize = 128;
@@ -43,13 +43,13 @@ struct Block {
 /// Файл .rd. colors — колір кожного етапу. Етап стає окремим шаром файла.
 pub fn write(task: &Task, colors: &[[u8; 3]], o: &Options) -> Result<Vec<u8>, String> {
     if task.stages.is_empty() {
-        return Err("Немає чого записувати".into());
+        return Err(tr("Немає чого записувати").into());
     }
     if task.stages.len() > MAX_LAYERS {
-        return Err(format!("Етапів {}, а у файл .rd вміщується {MAX_LAYERS}", task.stages.len()));
+        return Err(tf!("Етапів {}, а у файл .rd вміщується {}", task.stages.len(), MAX_LAYERS));
     }
     if colors.len() != task.stages.len() {
-        return Err(format!("Кольорів {}, а етапів {}", colors.len(), task.stages.len()));
+        return Err(tf!("Кольорів {}, а етапів {}", colors.len(), task.stages.len()));
     }
     let place = |p: &Pt| -> Result<Um, String> {
         let axis = |v: f64, from: f64, flip: bool| um_from_mm(if flip { from - v } else { v - from });
@@ -58,17 +58,17 @@ pub fn write(task: &Task, colors: &[[u8; 3]], o: &Options) -> Result<Vec<u8>, St
     let mut blocks = vec![];
     for (i, (stage, color)) in task.stages.iter().zip(colors).enumerate() {
         let strokes = stage.strokes.iter().map(|s| s.iter().map(place).collect()).collect::<Result<_, _>>()?;
-        blocks.push(block(stage.mode, *color, strokes).map_err(|e| format!("Етап {}: {e}", i + 1))?);
+        blocks.push(block(stage.mode, *color, strokes).map_err(|e| tf!("Етап {}: {}", i + 1, e))?);
     }
-    let (min, max) = corners(blocks.iter().flat_map(|b| [b.corners.0, b.corners.1])).ok_or("Немає чого записувати")?;
+    let (min, max) = corners(blocks.iter().flat_map(|b| [b.corners.0, b.corners.1])).ok_or(tr("Немає чого записувати"))?;
     // у всіх зразках робота починається з (0; 0) файла; як записати іншу точку старту — невідомо
     if min != (0, 0) {
-        let (x, y) = (if o.flip_x { "праворуч" } else { "ліворуч" }, if o.flip_y { "угорі" } else { "унизу" });
-        return Err(format!("Поки що старт — лише «{x} {y}»"));
+        let (x, y) = (if o.flip_x { tr("праворуч") } else { tr("ліворуч") }, if o.flip_y { tr("угорі") } else { tr("унизу") });
+        return Err(tf!("Поки що старт — лише «{} {}»", x, y));
     }
     let mut out = vec![];
     header(&mut out, &blocks, max)?;
-    let burn = blocks.iter().enumerate().try_fold(0, |sum, (i, b)| Ok::<_, String>(sum + body(&mut out, i as u8, b).map_err(|e| format!("Етап {}: {e}", i + 1))?))?;
+    let burn = blocks.iter().enumerate().try_fold(0, |sum, (i, b)| Ok::<_, String>(sum + body(&mut out, i as u8, b).map_err(|e| tf!("Етап {}: {}", i + 1, e))?))?;
     // DA 01 06 20: |dx| + |dy| усього різу в мм, дріб відкинуто. Правило не описане ніде, але сходиться на трьох зразках
     let mm = encode_i35(burn / 1000)?;
     let total = [&[0xDA, 0x01, 0x06, 0x20][..], &mm, &mm].concat();
@@ -78,18 +78,18 @@ pub fn write(task: &Task, colors: &[[u8; 3]], o: &Options) -> Result<Vec<u8>, St
 }
 
 fn block(mode: Option<LaserMode>, color: [u8; 3], strokes: Vec<Vec<Um>>) -> Result<Block, String> {
-    let m = mode.ok_or("не вписано режим")?;
-    let air = m.air.ok_or("вкажіть обдув")?;
+    let m = mode.ok_or(tr("не вписано режим"))?;
+    let air = m.air.ok_or(tr("вкажіть обдув"))?;
     let (min, max) = (power_from_percent(m.min_power)?, power_from_percent(m.power)?);
     if min > max {
-        return Err("мінімальна потужність більша за максимальну".into());
+        return Err(tr("мінімальна потужність більша за максимальну").into());
     }
     if m.passes == 0 {
-        return Err("проходи — щонайменше один".into());
+        return Err(tr("проходи — щонайменше один").into());
     }
     // ламана, що вся зійшлася в один мікрометр, лишила б порожній перехід
     let strokes: Vec<Vec<Um>> = strokes.into_iter().filter(|s| s.windows(2).any(|w| w[0] != w[1])).collect();
-    let corners = corners(strokes.iter().flatten().copied()).ok_or("немає чого різати")?;
+    let corners = corners(strokes.iter().flatten().copied()).ok_or(tr("немає чого різати"))?;
     let [r, g, b] = color.map(i64::from);
     Ok(Block { speed: speed_from_mm(m.speed)?, min, max, air, passes: m.passes, bgr: b << 16 | g << 8 | r, strokes, corners })
 }
@@ -198,7 +198,7 @@ fn body(out: &mut Vec<u8>, layer: u8, b: &Block) -> Result<i64, String> {
     const TOO_LONG: &str = "файл завеликий для верстата: розділіть креслення або зменште кількість проходів";
     // найкоротший різ — 3 байти: явно завелике відкидаємо, не заповнюючи пам'ять
     if b.strokes.len().saturating_mul(b.passes as usize).saturating_mul(3) > MAX_FILE {
-        return Err(TOO_LONG.into());
+        return Err(tr(TOO_LONG).into());
     }
     let mut burn = 0;
     // як RDWorks записує кілька проходів, зразками не підтверджено; повторені рухи зрозумілі будь-якому контролеру
@@ -216,7 +216,7 @@ fn body(out: &mut Vec<u8>, layer: u8, b: &Block) -> Result<i64, String> {
                 at = Some(p);
             }
             if out.len() > MAX_FILE {
-                return Err(TOO_LONG.into());
+                return Err(tr(TOO_LONG).into());
             }
         }
     }

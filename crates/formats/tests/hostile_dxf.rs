@@ -181,7 +181,7 @@ type Pair = (i32, Vec<u8>);
 
 fn pairs(b: &[u8]) -> Vec<Pair> {
     let lines: Vec<_> = b.split(|c| *c == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l)).collect();
-    lines.chunks_exact(2).map(|p| (std::str::from_utf8(p[0]).unwrap().trim().parse().unwrap(), p[1].to_vec())).collect()
+    lines.as_chunks().0.iter().map(|[code, value]| (std::str::from_utf8(code).unwrap().trim().parse().unwrap(), value.to_vec())).collect()
 }
 fn text(p: &[Pair]) -> Vec<u8> {
     p.iter().flat_map(|(c, v)| [c.to_string().as_bytes(), v, b""].join(&b'\n')).collect()

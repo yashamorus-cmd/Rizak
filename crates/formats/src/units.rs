@@ -1,3 +1,5 @@
+use rizak_core::{Lang, lang, tr};
+
 /// Одиниці креслення.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Units {
@@ -29,14 +31,14 @@ impl Units {
     }
     pub fn name(self) -> &'static str {
         match self {
-            Units::Mm => "міліметри",
-            Units::Cm => "сантиметри",
-            Units::M => "метри",
-            Units::Inch => "дюйми",
-            Units::Foot => "фути",
-            Units::Mil => "міли (0,001 дюйма)",
-            Units::Micron => "мікрони",
-            Units::Px => "пікселі (1/96 дюйма)",
+            Units::Mm => tr("міліметри"),
+            Units::Cm => tr("сантиметри"),
+            Units::M => tr("метри"),
+            Units::Inch => tr("дюйми"),
+            Units::Foot => tr("фути"),
+            Units::Mil => tr("міли (0,001 дюйма)"),
+            Units::Micron => tr("мікрони"),
+            Units::Px => tr("пікселі (1/96 дюйма)"),
         }
     }
     /// Код $INSUNITS; 0 і рідкісні одиниці — None, тоді питаємо людину.
@@ -52,4 +54,9 @@ impl Units {
             _ => return None,
         })
     }
+}
+
+/// Дробове число для людини: українською — з комою, англійською — з крапкою.
+pub(crate) fn decimal(number: String) -> String {
+    if lang() == Lang::Uk { number.replace('.', ",") } else { number }
 }

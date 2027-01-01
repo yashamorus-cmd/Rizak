@@ -3,14 +3,14 @@ use crate::app::{App, Cmd, Slot};
 use crate::icons::{self, Icon};
 use crate::opened::{Opened, Summary};
 use crate::tabs::TABS;
-use crate::text::{OBJECTS, PROBLEMS, count, describe, num, parse_num, size};
+use crate::text::{OBJECTS, PARTS, PROBLEMS, count, describe, num, parse_num, size};
 use crate::theme::{self, Palette};
 use crate::tools::{Info, NodeAct, TOOLS, Tool};
 use eframe::egui::{
     self, Align, Button, Color32, DragValue, Frame, Label, Layout, Margin, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder, Vec2, collapsing_header::CollapsingState, pos2,
     vec2,
 };
-use rizak_core::Kind;
+use rizak_core::{Kind, tf, tr};
 use rizak_formats::Level;
 
 pub const ROW: f32 = 27.0;
@@ -56,7 +56,7 @@ pub fn swatch(ui: &mut egui::Ui, color: Color32) {
 
 /// Мала відстань не повинна виглядати як нуль.
 fn small(v: f64) -> String {
-    if v > 0.0 && v < 0.001 { "менше 0,001".into() } else { num(v) }
+    if v > 0.0 && v < 0.001 { tr("менше 0,001").into() } else { num(v) }
 }
 
 /// Поле налаштування: число тягнуть або вписують, з комою чи крапкою.
@@ -67,6 +67,7 @@ fn real(v: &mut f64, range: std::ops::RangeInclusive<f64>, speed: f64) -> DragVa
 impl App {
     pub fn toolbar(&mut self, ui: &mut egui::Ui) -> Option<Cmd> {
         let mut cmd = None;
+        crate::window::handle(ui);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 3.0;
             let idle = !self.runs(Slot::File);
@@ -76,17 +77,17 @@ impl App {
                     cmd = Some(c);
                 }
             };
-            add(ui, Icon::New, "", "Нове креслення (Ctrl+N)", idle, Cmd::New);
-            add(ui, Icon::Open, "Відкрити", "Відкрити DXF, SVG, PLT або PDF (Ctrl+O)", idle, Cmd::Open);
-            add(ui, Icon::Save, "Зберегти", "Зберегти (Ctrl+S)", idle && o.is_some(), Cmd::Save);
-            add(ui, Icon::SaveAs, "", "Зберегти як… (Ctrl+Shift+S)", idle && o.is_some(), Cmd::SaveAs);
+            add(ui, Icon::New, "", tr("Нове креслення (Ctrl+N)"), idle, Cmd::New);
+            add(ui, Icon::Open, tr("Відкрити"), tr("Відкрити DXF, SVG, PLT або PDF (Ctrl+O)"), idle, Cmd::Open);
+            add(ui, Icon::Save, tr("Зберегти"), tr("Зберегти (Ctrl+S)"), idle && o.is_some(), Cmd::Save);
+            add(ui, Icon::SaveAs, "", tr("Зберегти як… (Ctrl+Shift+S)"), idle && o.is_some(), Cmd::SaveAs);
             ui.separator();
             let edit = !self.preview.on;
-            add(ui, Icon::Undo, "", "Скасувати (Ctrl+Z)", edit && o.is_some_and(|o| o.history.can_undo()), Cmd::Undo);
-            add(ui, Icon::Redo, "", "Повернути (Ctrl+Shift+Z або Ctrl+Y)", edit && o.is_some_and(|o| o.history.can_redo()), Cmd::Redo);
+            add(ui, Icon::Undo, "", tr("Скасувати (Ctrl+Z)"), edit && o.is_some_and(|o| o.history.can_undo()), Cmd::Undo);
+            add(ui, Icon::Redo, "", tr("Повернути (Ctrl+Shift+Z або Ctrl+Y)"), edit && o.is_some_and(|o| o.history.can_redo()), Cmd::Redo);
             ui.separator();
-            add(ui, Icon::Fit, "", "Показати все (F)", o.is_some(), Cmd::Fit);
-            if icons::button(ui, Icon::Preview, "", "Перегляд шляху (F5)", self.opened.is_some(), self.preview.on) {
+            add(ui, Icon::Fit, "", tr("Показати все (F)"), o.is_some(), Cmd::Fit);
+            if icons::button(ui, Icon::Preview, "", tr("Перегляд шляху (F5)"), self.opened.is_some(), self.preview.on) {
                 cmd = Some(Cmd::Preview);
             }
             if edit {
@@ -99,12 +100,23 @@ impl App {
                 ui.label(w);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                crate::window::buttons(ui);
                 let (icon, tip, to) = match ui.visuals().dark_mode {
-                    true => (Icon::Sun, "Світла тема", egui::Theme::Light),
-                    false => (Icon::Moon, "Темна тема", egui::Theme::Dark),
+                    true => (Icon::Sun, tr("Світла тема"), egui::Theme::Light),
+                    false => (Icon::Moon, tr("Темна тема"), egui::Theme::Dark),
                 };
                 if icons::button(ui, icon, "", tip, true, false) {
                     ui.ctx().set_theme(to);
+                }
+                if ui.button("?").on_hover_text(tr("Довідка (F1)")).clicked() {
+                    cmd = Some(Cmd::Help);
+                }
+                // на кнопці — мова, на яку перемкне: її впізнає й той, хто нинішньої не читає
+                let now = rizak_core::lang();
+                for other in rizak_core::Lang::ALL.into_iter().filter(|l| *l != now) {
+                    if ui.button(other.code().to_uppercase()).on_hover_text(other.name()).clicked() {
+                        self.set_language(other);
+                    }
                 }
             });
         });
@@ -123,35 +135,35 @@ impl App {
         match tool {
             Tool::Node => {
                 let (some, open) = (!self.canvas.nodes.ids.is_empty(), self.canvas.nodes.object().is_some());
-                ui.label("Кут");
-                ui.add(real(&mut set.radius, 0.0..=10_000.0, 0.1).suffix(" мм"));
+                ui.label(tr("Кут"));
+                ui.add(real(&mut set.radius, 0.0..=10_000.0, 0.1).suffix(tr(" мм")));
                 let mut add = |ui: &mut egui::Ui, on, name, tip, a| {
                     if ui.add_enabled(on, Button::new(name)).on_hover_text(tip).clicked() {
                         act = Some(Cmd::Node(a));
                         ui.close();
                     }
                 };
-                add(ui, some, "Скруглити", "Дуга такого радіуса", NodeAct::Fillet);
-                add(ui, some, "Фаска", "Стільки мм уздовж кожної сторони", NodeAct::Chamfer);
-                ui.menu_button("Ще", |ui| {
-                    add(ui, some, "Прибрати вузол (Delete)", "Сусіди з'єднаються прямою", NodeAct::Delete);
-                    add(ui, some, "Розірвати контур (B)", "Замкнений контур стане лінією, а лінія — двома", NodeAct::Break);
-                    add(ui, some, "Почати різ звідси", "Лише для замкненого контуру", NodeAct::Start);
-                    add(ui, open, "Замкнути контур", "З'єднати кінці прямою", NodeAct::Close);
+                add(ui, some, tr("Скруглити"), tr("Дуга такого радіуса"), NodeAct::Fillet);
+                add(ui, some, tr("Фаска"), tr("Стільки мм уздовж кожної сторони"), NodeAct::Chamfer);
+                ui.menu_button(tr("Ще"), |ui| {
+                    add(ui, some, tr("Прибрати вузол (Delete)"), tr("Сусіди з'єднаються прямою"), NodeAct::Delete);
+                    add(ui, some, tr("Розірвати контур (B)"), tr("Замкнений контур стане лінією, а лінія — двома"), NodeAct::Break);
+                    add(ui, some, tr("Почати різ звідси"), tr("Лише для замкненого контуру"), NodeAct::Start);
+                    add(ui, open, tr("Замкнути контур"), tr("З'єднати кінці прямою"), NodeAct::Close);
                 });
             }
             Tool::Rounded => {
-                ui.label("Радіус");
-                ui.add(real(&mut set.radius, 0.0..=10_000.0, 0.1).suffix(" мм"));
+                ui.label(tr("Радіус"));
+                ui.add(real(&mut set.radius, 0.0..=10_000.0, 0.1).suffix(tr(" мм")));
             }
             Tool::Polygon => {
-                ui.label("Кутів");
+                ui.label(tr("Кутів"));
                 ui.add(DragValue::new(&mut set.corners).range(3..=1000).speed(0.1).update_while_editing(false));
             }
             _ => {
-                ui.label("Променів");
+                ui.label(tr("Променів"));
                 ui.add(DragValue::new(&mut set.rays).range(3..=1000).speed(0.1).update_while_editing(false));
-                ui.label("Внутрішній радіус");
+                ui.label(tr("Внутрішній радіус"));
                 let mut percent = set.inner * 100.0;
                 if ui.add(real(&mut percent, 1.0..=99.0, 0.5).suffix(" %")).changed() {
                     set.inner = percent / 100.0;
@@ -164,7 +176,7 @@ impl App {
     pub fn tools(&self, ui: &mut egui::Ui) -> Option<Cmd> {
         ui.spacing_mut().item_spacing.y = 4.0;
         // у низькому вікні всі інструменти не вміщаються
-        let button = |ui: &mut egui::Ui, t: &Info| icons::show(ui, t.icon, "", t.tip, true, self.tool == t.tool).on_hover_text(t.hint).clicked();
+        let button = |ui: &mut egui::Ui, t: &Info| icons::show(ui, t.icon, "", tr(t.tip), true, self.tool == t.tool).on_hover_text(tr(t.hint)).clicked();
         let list = |ui: &mut egui::Ui| TOOLS.iter().filter(|t| button(ui, t)).map(|t| Cmd::Tool(t.tool)).last();
         ScrollArea::vertical().show(ui, list).inner
     }
@@ -174,15 +186,15 @@ impl App {
         let sum = self.opened.as_ref().and_then(|o| o.summary.as_ref());
         let (some, groups) = (sum.is_some(), sum.is_some_and(|s| s.grouped));
         let items = [
-            Some(("Вирізати", "Ctrl+X", some, Cmd::Cut)),
-            Some(("Копіювати", "Ctrl+C", some, Cmd::Copy)),
-            Some(("Вставити", "Ctrl+V", !self.clip.doc.objects.is_empty(), Cmd::Paste)),
-            Some(("Дублювати", "Ctrl+D", some, Cmd::Duplicate)),
-            Some(("Видалити", "Delete", some, Cmd::Delete)),
+            Some((tr("Вирізати"), "Ctrl+X", some, Cmd::Cut)),
+            Some((tr("Копіювати"), "Ctrl+C", some, Cmd::Copy)),
+            Some((tr("Вставити"), "Ctrl+V", !self.clip.doc.objects.is_empty(), Cmd::Paste)),
+            Some((tr("Дублювати"), "Ctrl+D", some, Cmd::Duplicate)),
+            Some((tr("Видалити"), "Delete", some, Cmd::Delete)),
             None,
-            Some(("Згрупувати", "Ctrl+G", sum.is_some_and(Summary::can_group), Cmd::Group)),
-            Some(("Розгрупувати", "Ctrl+U", groups, Cmd::Ungroup)),
-            Some(("Розгрупувати все", "", groups, Cmd::UngroupAll)),
+            Some((tr("Згрупувати"), "Ctrl+G", sum.is_some_and(Summary::can_group), Cmd::Group)),
+            Some((tr("Розгрупувати"), "Ctrl+U", groups, Cmd::Ungroup)),
+            Some((tr("Розгрупувати все"), "", groups, Cmd::UngroupAll)),
         ];
         let mut cmd = None;
         ui.set_min_width(210.0);
@@ -204,17 +216,17 @@ impl App {
         let p = theme::of(ui);
         let mut put = None;
         ui.horizontal(|ui| {
-            let Some(o) = &self.opened else { return drop(ui.label(RichText::new("Файл не відкрито").color(p.weak))) };
+            let Some(o) = &self.opened else { return drop(ui.label(RichText::new(tr("Файл не відкрито")).color(p.weak))) };
             if let Some(b) = o.scene.total {
-                ui.label(format!("Креслення {}", size(b.width(), b.height())));
+                ui.label(tf!("Креслення {}", size(b.width(), b.height())));
                 ui.separator();
             }
             let out = o.outside(&self.canvas.set.desk);
             if !out.is_empty() {
                 let by = o.to_desk(&self.canvas.set.desk);
-                let button = ui.add_enabled(by.is_some(), Button::new("Поставити на поле"));
-                let tip = format!("{} поза полем", count(out.len(), OBJECTS));
-                if button.on_hover_text(tip).on_disabled_hover_text("Креслення більше за поле").clicked() {
+                let button = ui.add_enabled(by.is_some(), Button::new(tr("Поставити на поле")));
+                let tip = tf!("{} поза полем", count(out.len(), OBJECTS));
+                if button.on_hover_text(tip).on_disabled_hover_text(tr("Креслення більше за поле")).clicked() {
                     put = by;
                 }
                 ui.separator();
@@ -226,9 +238,9 @@ impl App {
                 }
                 ui.separator();
                 let set = &mut self.canvas.set;
-                ui.add(real(&mut set.step, 0.01..=1000.0, 0.05).suffix(" мм")).on_hover_text("Крок сітки й стрілок");
-                ui.label("Сітка");
-                ui.toggle_value(&mut set.snaps, "Прив'язки").on_hover_text("Кінці, середини, центри й сітка (F3)");
+                ui.add(real(&mut set.step, 0.01..=1000.0, 0.05).suffix(tr(" мм"))).on_hover_text(tr("Крок сітки й стрілок"));
+                ui.label(tr("Сітка"));
+                ui.toggle_value(&mut set.snaps, tr("Прив'язки")).on_hover_text(tr("Кінці, середини, центри й сітка (F3)"));
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| self.legend(ui));
             });
         });
@@ -248,7 +260,7 @@ impl App {
         for row in TABS.chunks(3) {
             ui.columns(3, |c| {
                 for (ui, t) in c.iter_mut().zip(row) {
-                    let (tab, name) = (t.tab, t.name);
+                    let (tab, name) = (t.tab, tr(t.name));
                     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::click());
                     let on = self.tab == tab;
                     let ink = if on || resp.hovered() { p.text } else { p.weak };
@@ -285,10 +297,10 @@ impl App {
         let p = theme::of(ui);
         let checking = self.runs(Slot::Check);
         ui.horizontal(|ui| {
-            ui.label("Допуск");
-            ui.add(real(&mut self.tol, 0.001..=10.0, 0.005).suffix(" мм"));
+            ui.label(tr("Допуск"));
+            ui.add(real(&mut self.tol, 0.001..=10.0, 0.005).suffix(tr(" мм")));
         });
-        note(ui, "Менші розриви — помилка, більші — задум.");
+        note(ui, tr("Менші розриви — помилка, більші — задум."));
         let ready = self.opened.as_ref().and_then(|o| o.check.as_ref()).map(|c| c.groups.iter().all(Vec::is_empty));
         let chosen = self.opened.as_ref().and_then(|o| o.check.as_ref()).map_or(0, |c| c.groups.iter().flatten().filter(|&&i| c.chosen[i]).count());
         let mut cmd = None;
@@ -296,27 +308,27 @@ impl App {
             None if checking => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Перевіряю…");
+                    ui.label(tr("Перевіряю…"));
                 });
             }
             None => {
-                if self.primary(ui, "Перевірити", true)
+                if self.primary(ui, tr("Перевірити"), true)
                     && let Some(o) = &mut self.opened
                 {
                     o.want_check = true;
                 }
             }
-            Some(true) => drop(ui.label(RichText::new("Проблем не знайдено").strong().color(p.good))),
+            Some(true) => drop(ui.label(RichText::new(tr("Проблем не знайдено")).strong().color(p.good))),
             Some(false) => {
                 let stale = self.opened.as_ref().is_some_and(|o| o.needs_check(self.tol));
-                if self.primary(ui, &format!("Виправити: {chosen}"), chosen > 0 && !stale && !self.runs(Slot::Repair)) {
+                if self.primary(ui, &tf!("Виправити: {}", chosen), chosen > 0 && !stale && !self.runs(Slot::Repair)) {
                     cmd = Some(Cmd::Repair);
                 }
             }
         }
         let o = self.opened.as_mut()?;
         if o.visible.contains(&false) {
-            note(ui, "Проблеми схованих шарів не показано.");
+            note(ui, tr("Проблеми схованих шарів не показано."));
         }
         ui.separator();
         let mut focus = None;
@@ -330,15 +342,15 @@ impl App {
                 head.show_header(ui, |ui| {
                     if fixable {
                         let (mut all, part) = (on == list.len(), on > 0 && on < list.len());
-                        if ui.add(egui::Checkbox::without_text(&mut all).indeterminate(part)).on_hover_text("Позначити всі").changed() {
+                        if ui.add(egui::Checkbox::without_text(&mut all).indeterminate(part)).on_hover_text(tr("Позначити всі")).changed() {
                             list.iter().for_each(|&i| c.chosen[i] = all);
                         }
                     }
-                    ui.label(RichText::new(PROBLEMS[g].0).strong());
+                    ui.label(RichText::new(tr(PROBLEMS[g].0)).strong());
                     right(ui, list.len().to_string());
                 })
                 .body_unindented(|ui| {
-                    note(ui, PROBLEMS[g].1);
+                    note(ui, tr(PROBLEMS[g].1));
                     let clicked = rows(
                         ui,
                         list.len(),
@@ -351,8 +363,8 @@ impl App {
                             }
                             let object = problem.objects.first().map(|&i| &doc.objects[i]);
                             ui.label(match problem.kind {
-                                Kind::Gap { dist } => format!("Розрив {} мм", small(dist)),
-                                Kind::Overlap { length } => format!("Збіг на {} мм", small(length)),
+                                Kind::Gap { dist } => tf!("Розрив {} мм", small(dist)),
+                                Kind::Overlap { length } => tf!("Збіг на {} мм", small(length)),
                                 _ => object.map_or(String::new(), |o| describe(&o.shape)),
                             });
                             right(ui, object.map_or("", |o| doc.layers[o.layer].name.as_str()));
@@ -379,9 +391,9 @@ impl App {
         if o.want_split {
             ui.horizontal(|ui| {
                 ui.spinner();
-                ui.label("Шукаю деталі…");
+                ui.label(tr("Шукаю деталі…"));
             });
-        } else if self.primary(ui, "Розбити на деталі", !running)
+        } else if self.primary(ui, tr("Розбити на деталі"), !running)
             && let Some(o) = &mut self.opened
         {
             o.want_split = true;
@@ -392,29 +404,29 @@ impl App {
     pub fn parts(&mut self, ui: &mut egui::Ui) {
         let p = theme::of(ui);
         let ready = self.split_first(ui);
-        note(ui, "Шари з рамкою аркуша й розмірами спершу сховайте.");
+        note(ui, tr("Шари з рамкою аркуша й розмірами спершу сховайте."));
         let Some(o) = &mut self.opened else { return };
         let Some(s) = o.split.as_ref().filter(|_| ready) else { return };
         ui.separator();
         ui.label(
             RichText::new(match s.parts.parts.len() {
-                0 => "Замкнених деталей немає".into(),
-                n => count(n, ["деталь", "деталі", "деталей"]),
+                0 => tr("Замкнених деталей немає").into(),
+                n => count(n, PARTS),
             })
             .strong(),
         );
         if let Some(n) = o.grouped {
             let text = if n > 0 {
-                format!("Створено груп: {n}")
+                tf!("Створено груп: {}", n)
             } else {
-                "Нових груп немає: деталі вже згруповано або з одного контуру.".into()
+                tr("Нових груп немає: деталі вже згруповано або з одного контуру.").into()
             };
             ui.label(RichText::new(text).color(p.good));
         }
         let mut focus = None;
         let mut tie = false;
         if !s.parts.parts.is_empty() {
-            tie = ui.button("Згрупувати деталі").on_hover_text("Деталь з отворами й гравіюванням — одна група").clicked();
+            tie = ui.button(tr("Згрупувати деталі")).on_hover_text(tr("Деталь з отворами й гравіюванням — одна група")).clicked();
         }
         let loose = s.parts.loose.len();
         if loose > 0 {
@@ -424,7 +436,7 @@ impl App {
                 |_| false,
                 |ui, _| {
                     swatch(ui, p.weak);
-                    ui.label("Поза деталями");
+                    ui.label(tr("Поза деталями"));
                     right(ui, count(loose, OBJECTS));
                 },
             );
@@ -459,43 +471,49 @@ impl App {
         let p = theme::of(ui);
         let busy = self.runs(Slot::File);
         let o = self.opened.as_ref()?;
-        let mut cmd = None;
+        let (mut cmd, mut recent) = (None, None);
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             let path = |ui: &mut egui::Ui, name: &str, path: &std::path::Path| {
                 note(ui, name);
                 ui.add(Label::new(path.display().to_string()).wrap());
             };
             if let Some(from) = &o.path {
-                path(ui, "Відкрито з", from);
+                path(ui, tr("Відкрито з"), from);
             }
             if let Some(to) = &o.saved_to {
-                path(ui, "Збережено в", to);
+                path(ui, tr("Збережено в"), to);
             }
             if o.path.is_none() {
-                return drop(ui.label("Нове креслення, розміри в мм"));
+                ui.label(tr("Нове креслення, розміри в мм"));
+                recent = self.recent_list(ui);
+                return;
             }
             ui.add_space(4.0);
-            note(ui, "Одиниці у файлі");
+            note(ui, tr("Одиниці у файлі"));
             ui.horizontal(|ui| {
                 ui.label(o.units.name());
-                if ui.add_enabled(!busy, Button::new("Змінити…")).on_hover_text("Якщо розмір неправильний").clicked() {
+                if ui.add_enabled(!busy, Button::new(tr("Змінити…"))).on_hover_text(tr("Якщо розмір неправильний")).clicked() {
                     cmd = Some(Cmd::Units);
                 }
             });
             ui.separator();
             report(ui, o, p);
+            recent = self.recent_list(ui);
         });
+        if let Some(path) = recent {
+            self.open_recent(&ui.ctx().clone(), path);
+        }
         cmd
     }
 }
 
 fn report(ui: &mut egui::Ui, o: &Opened, p: &Palette) {
     let r = &o.report;
-    ui.label(RichText::new(format!("Перенесено {} з {} об'єктів", r.imported, r.seen)).strong());
+    ui.label(RichText::new(tf!("Перенесено {} з {} об'єктів", r.imported, r.seen)).strong());
     if r.skipped == 0 && r.of(Level::Changed).next().is_none() {
-        ui.label(RichText::new("Без втрат і змін").color(p.good));
+        ui.label(RichText::new(tr("Без втрат і змін")).color(p.good));
     }
-    for (level, title) in [(Level::Skipped, "Не перенесено"), (Level::Changed, "Змінено"), (Level::Note, "До відома")] {
+    for (level, title) in [(Level::Skipped, tr("Не перенесено")), (Level::Changed, tr("Змінено")), (Level::Note, tr("До відома"))] {
         let mut items = r.of(level).peekable();
         if items.peek().is_none() {
             continue;
@@ -504,7 +522,7 @@ fn report(ui: &mut egui::Ui, o: &Opened, p: &Palette) {
         let title = RichText::new(title).strong();
         ui.label(if level == Level::Note { title } else { title.color(p.bad) });
         for i in items {
-            let place = if i.layer.is_empty() { String::new() } else { format!(" — шар «{}»", i.layer) };
+            let place = if i.layer.is_empty() { String::new() } else { tf!(" — шар «{}»", i.layer) };
             ui.label(format!("• {}{place}: {}", i.text, i.count));
         }
     }

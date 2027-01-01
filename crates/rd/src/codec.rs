@@ -2,6 +2,7 @@
 //!
 //! Старший біт байта позначає початок команди, тому в даних лише 7 біт на байт, старші — спершу.
 //! Значення поза діапазоном — помилка: обрізане число стало б іншим рухом чи іншою потужністю.
+use rizak_core::tf;
 
 /// Ключ перемішування більшості контролерів (644X тощо). В інших він інший: за MeerK40t 0x11 у 634XG,
 /// зразком не підтверджено.
@@ -54,21 +55,21 @@ pub fn decode_i35(b: [u8; 5]) -> i64 {
 
 pub fn encode_u14(v: u16) -> Result<[u8; 2], String> {
     if v > POWER_MAX {
-        return Err(format!("Число {v} не вміщується у 14 біт"));
+        return Err(tf!("Число {} не вміщується у 14 біт", v));
     }
     Ok([(v >> 7) as u8, (v & 0x7F) as u8])
 }
 
 pub fn encode_i14(v: i32) -> Result<[u8; 2], String> {
     if !(-I14_END..I14_END).contains(&v) {
-        return Err(format!("Відносний рух {v} мкм задовгий: межа ±8,191 мм"));
+        return Err(tf!("Відносний рух {} мкм задовгий: межа ±8,191 мм", v));
     }
     encode_u14((v & 0x3FFF) as u16)
 }
 
 pub fn encode_i35(v: i64) -> Result<[u8; 5], String> {
     if !(-I35_END..I35_END).contains(&v) {
-        return Err(format!("Число {v} не вміщується у 35 біт"));
+        return Err(tf!("Число {} не вміщується у 35 біт", v));
     }
     Ok([28, 21, 14, 7, 0].map(|shift| (v >> shift & 0x7F) as u8))
 }
@@ -76,7 +77,7 @@ pub fn encode_i35(v: i64) -> Result<[u8; 5], String> {
 /// Дріб відкидається, як у RDWorks: 1 % — 163, а не 164.
 pub fn power_from_percent(percent: f64) -> Result<u16, String> {
     if !(0.0..=100.0).contains(&percent) {
-        return Err(format!("Потужність {percent} %: потрібно від 0 до 100"));
+        return Err(tf!("Потужність {} %: потрібно від 0 до 100", percent));
     }
     Ok((percent * f64::from(POWER_MAX) / 100.0) as u16)
 }
@@ -89,14 +90,14 @@ pub fn power_to_percent(raw: u16) -> f64 {
 pub fn speed_from_mm(mm_s: f64) -> Result<i64, String> {
     match um_from_mm(mm_s) {
         Ok(v) if v > 0 => Ok(v),
-        _ => Err(format!("Швидкість {mm_s} мм/с не підходить: потрібне число, більше за нуль")),
+        _ => Err(tf!("Швидкість {} мм/с не підходить: потрібне число, більше за нуль", mm_s)),
     }
 }
 
 pub fn um_from_mm(mm: f64) -> Result<i64, String> {
     let um = (mm * UM).round();
     if um.is_nan() || um.abs() >= I35_END as f64 {
-        return Err(format!("Координата {mm} мм поза межами файла .rd"));
+        return Err(tf!("Координата {} мм поза межами файла .rd", mm));
     }
     Ok(um as i64)
 }

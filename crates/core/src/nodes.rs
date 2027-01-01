@@ -1,7 +1,7 @@
 //! Правка вузлів: точки, за які фігуру можна тягнути, і дії над вершинами контуру.
 //! Номер вузла — його місце у списку `nodes`. Дуги лишаються дугами, криві — кривими.
 use crate::edit::edit;
-use crate::{Document, Edited, Object, Pt, Shape, Spline, Vertex, pt};
+use crate::{Document, Edited, Object, Pt, Shape, Spline, Vertex, pt, tr};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -559,7 +559,7 @@ pub fn chamfer_all(s: &Shape, d: f64) -> Option<Shape> {
 /// Разом із документом повертає, скільки кутів змінено і скільки пропущено, бо сторони для такого розміру закороткі.
 pub fn round_corners(doc: &Document, sel: &[usize], size: f64, chamfer: bool) -> Result<(Edited, usize, usize), String> {
     if !(size > 0.0 && size < 1e9) {
-        return Err("Розмір кута має бути більший за нуль".into());
+        return Err(tr("Розмір кута має бути більший за нуль").into());
     }
     let (mut done, mut skipped) = (0, 0);
     let edited = edit(doc, sel, |_, s| {
@@ -570,8 +570,8 @@ pub fn round_corners(doc: &Document, sel: &[usize], size: f64, chamfer: bool) ->
         vec![made.unwrap_or_else(|| s.clone())]
     })?;
     match (done, skipped) {
-        (0, 0) => Err("У вибраному немає кутів між прямими лініями".into()),
-        (0, _) => Err("Сторони закороткі для такого розміру: жодного кута не змінено".into()),
+        (0, 0) => Err(tr("У вибраному немає кутів між прямими лініями").into()),
+        (0, _) => Err(tr("Сторони закороткі для такого розміру: жодного кута не змінено").into()),
         _ => Ok((edited, done, skipped)),
     }
 }
@@ -584,14 +584,14 @@ pub fn close_paths(doc: &Document, sel: &[usize]) -> Result<Edited, String> {
         done += usize::from(closed.is_some());
         vec![closed.unwrap_or_else(|| s.clone())]
     })?;
-    if done == 0 { Err("Серед вибраного немає незамкнених контурів".into()) } else { Ok(edited) }
+    if done == 0 { Err(tr("Серед вибраного немає незамкнених контурів").into()) } else { Ok(edited) }
 }
 
 /// Замінює об'єкт i на shapes (той самий шар і ті самі групи). Вибраними стають нові об'єкти.
 pub fn replace(doc: &Document, i: usize, shapes: Vec<Shape>) -> Result<Edited, String> {
-    let old = doc.objects.get(i).ok_or("Немає такого об'єкта")?;
+    let old = doc.objects.get(i).ok_or(tr("Немає такого об'єкта"))?;
     if shapes.iter().any(|s| !s.is_finite()) {
-        return Err("Результат виходить за межі креслення".into());
+        return Err(tr("Результат виходить за межі креслення").into());
     }
     let mut out = Document { layers: doc.layers.clone(), objects: Vec::with_capacity(doc.objects.len() + shapes.len()) };
     out.objects.extend_from_slice(&doc.objects[..i]);
@@ -616,7 +616,7 @@ pub fn reorder(doc: &Document, sel: &[usize], to: Order) -> Result<Edited, Strin
     let mut on = vec![false; n];
     sel.iter().for_each(|&i| on.get_mut(i).into_iter().for_each(|on| *on = true));
     if !on.iter().any(|x| *x) {
-        return Err("Нічого не вибрано".into());
+        return Err(tr("Нічого не вибрано").into());
     }
     let mut order: Vec<usize> = (0..n).collect();
     match to {

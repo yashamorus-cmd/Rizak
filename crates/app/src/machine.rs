@@ -7,6 +7,7 @@ use crate::panels::note;
 use crate::text::{num, size};
 use crate::theme;
 use eframe::egui::{self, Frame, Key, Popup, Response, Role, ScrollArea, TextEdit, WidgetInfo, vec2};
+use rizak_core::{tf, tr};
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Machine {
@@ -16,8 +17,8 @@ pub struct Machine {
 }
 
 /// Поля з описів виробників і продавців (31.12.2026). Де джерела розходяться — менше, щоб деталь точно вмістилася.
+/// Порядок нейтральний: спершу поширені розміри від меншого до більшого, далі моделі за абеткою — жодна не «головна».
 const KNOWN: [(&str, f64, f64); 11] = [
-    ("STO Laser 1610", 1600.0, 1000.0),
     ("K40", 300.0, 200.0),
     ("CO₂ 6040", 600.0, 400.0),
     ("CO₂ 9060", 900.0, 600.0),
@@ -25,6 +26,7 @@ const KNOWN: [(&str, f64, f64); 11] = [
     ("CO₂ 1610", 1600.0, 1000.0),
     ("Glowforge Pro", 495.0, 279.0),
     ("Ortur Laser Master 3", 400.0, 400.0),
+    ("STO Laser 1610", 1600.0, 1000.0),
     ("xTool D1 Pro", 430.0, 390.0),
     ("xTool P2", 600.0, 305.0),
     ("xTool S1", 498.0, 319.0),
@@ -57,6 +59,18 @@ fn machine([name, width, height]: [&str; 3]) -> Option<Machine> {
     Some(Machine { name, width: side(width)?, height: side(height)? })
 }
 
+/// Станок із рядка «1350 1000 Назва».
+fn read(line: &str) -> Option<Machine> {
+    let mut v = line.trim().splitn(3, ' ');
+    let (w, h, name) = (v.next()?, v.next()?, v.next()?);
+    machine([name, w, h])
+}
+
+/// Назва, за якою `add` впізнає той самий станок; за нею зводяться налаштування двох вікон.
+pub fn entry_name(line: &str) -> Option<String> {
+    read(line).map(|m| m.name)
+}
+
 impl Machines {
     pub fn open(&self) -> bool {
         self.adding.is_some()
@@ -81,18 +95,15 @@ impl Machines {
         for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
             match key.trim() {
                 "machine" => out.chosen = clean(value),
-                "own_machine" => {
-                    let mut v = value.trim().splitn(3, ' ');
-                    if let (Some(w), Some(h), Some(name)) = (v.next(), v.next(), v.next())
-                        && let Some(m) = machine([name, w, h])
-                    {
-                        out.add(m);
-                    }
-                }
+                "own_machine" => read(value).into_iter().for_each(|m| out.add(m)),
                 _ => {}
             }
         }
         out
+    }
+    /// Перечитує налаштування, не чіпаючи відкритого вікна «Свій станок».
+    pub fn reread(&mut self, text: &str) {
+        *self = Machines { adding: self.adding.take(), ..Machines::parse(text) };
     }
     pub fn text(&self) -> String {
         let own = self.own.iter().map(|m| format!("own_machine={} {} {}\n", m.width, m.height, m.name));
@@ -124,11 +135,11 @@ impl App {
     pub fn machine_button(&mut self, ui: &mut egui::Ui) {
         let desk = self.canvas.set.desk;
         let now = self.machines.current(desk.width, desk.height);
-        let label = now.as_ref().map_or("Вибрати станок…".into(), |m| format!("Станок: {}", m.name));
+        let label = now.as_ref().map_or(tr("Вибрати станок…").into(), |m| tf!("Станок: {}", m.name));
         // рамка — щоб було видно, що це кнопка, а не напис
         let look = ui.visuals().widgets.inactive;
         let frame = Frame::new().fill(look.weak_bg_fill).stroke(look.bg_stroke).corner_radius(7);
-        let button = frame.show(ui, |ui| icons::show(ui, Icon::Machine, &label, "Розмір поля — зі станка", true, false)).inner;
+        let button = frame.show(ui, |ui| icons::show(ui, Icon::Machine, &label, tr("Розмір поля — зі станка"), true, false)).inner;
         let (mut picked, mut gone, mut add) = (None, None, false);
         Popup::menu(&button).show(|ui| {
             ui.set_min_width(270.0);
@@ -139,7 +150,7 @@ impl App {
                         if row(ui, m) {
                             picked = Some(m.clone());
                         }
-                        let tip = format!("Прибрати «{}» зі списку", m.name);
+                        let tip = tf!("Прибрати «{}» зі списку", m.name);
                         let x = ui.small_button("×").on_hover_text(&tip);
                         x.widget_info(|| WidgetInfo::labeled(Role::Button, true, &tip));
                         if x.clicked() {
@@ -157,7 +168,7 @@ impl App {
                 }
             });
             ui.separator();
-            add = ui.button("Додати свій станок…").clicked();
+            add = ui.button(tr("Додати свій станок…")).clicked();
         });
         if let Some(m) = picked {
             self.choose_machine(&m);
@@ -173,25 +184,25 @@ impl App {
 
     pub fn ask_machine(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.machines.adding.take() else { return };
-        let (answer, close) = modal(ctx, "machine", "Свій станок", |ui| {
+        let (answer, close) = modal(ctx, "machine", tr("Свій станок"), |ui| {
             let [name, width, height] = &mut form;
-            let first = input(ui, "Назва станка", name, 300.0);
+            let first = input(ui, tr("Назва станка"), name, 300.0);
             if ui.memory(|m| m.focused().is_none()) {
                 first.request_focus(); // вікно щойно відкрилося
             }
             ui.horizontal(|ui| {
-                input(ui, "Ширина, мм", width, 120.0);
-                input(ui, "Висота, мм", height, 120.0);
+                input(ui, tr("Ширина, мм"), width, 120.0);
+                input(ui, tr("Висота, мм"), height, 120.0);
             });
-            note(ui, "Розмір робочого поля, а не корпусу.");
+            note(ui, tr("Розмір робочого поля, а не корпусу."));
             let made = machine([name, width, height]);
             if made.is_none() && !name.trim().is_empty() {
-                ui.colored_label(theme::of(ui).bad, "Ширина й висота — від 1 до 100 000 мм.");
+                ui.colored_label(theme::of(ui).bad, tr("Ширина й висота — від 1 до 100 000 мм."));
             }
             ui.horizontal(|ui| {
                 let enter = made.is_some() && ui.input(|i| i.key_pressed(Key::Enter));
-                let yes = self.primary(ui, "Додати станок", made.is_some()) || enter;
-                (ui.button("Скасувати").clicked() || yes).then_some(made.filter(|_| yes))
+                let yes = self.primary(ui, tr("Додати станок"), made.is_some()) || enter;
+                (ui.button(tr("Скасувати")).clicked() || yes).then_some(made.filter(|_| yes))
             })
             .inner
         });
@@ -284,5 +295,25 @@ mod tests {
         assert_eq!(again.own, m.own);
         assert_eq!((again.own.len(), again.current(410.0, 300.0)), (2, Some(m.own[1].clone())));
         assert!(Machines::parse("own_machine=\nown_machine=5\nown_machine=1 2\nown_machine=x y Назва\n=\nсміття").own.is_empty());
+    }
+
+    #[test]
+    fn foreign_change_keeps_the_open_window() {
+        let path = std::env::temp_dir().join(format!("rizak-machine-form-{}.txt", std::process::id()));
+        let mut w = Window::new();
+        w.app = App::new(&w.ctx, None).remember(Some(path.clone()));
+        w.press(BUTTON);
+        w.press("Додати свій станок…");
+        w.frame(vec![]);
+        w.text("Малий");
+        let mut other = App::new(&egui::Context::default(), None).remember(Some(path.clone()));
+        other.machines.add(machine(["Великий", "1350", "1000"]).unwrap());
+        other.save_settings();
+        w.app.save_settings();
+        assert_eq!((w.app.machines.own.len(), w.app.machines.adding.as_ref().map(|f| f[0].as_str())), (1, Some("Малий")));
+        w.press("Додати станок");
+        let again = App::new(&egui::Context::default(), None).remember(Some(path.clone()));
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((again.machines.own.len(), again.machines.own), (2, w.app.machines.own));
     }
 }

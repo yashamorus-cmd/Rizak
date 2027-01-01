@@ -1,7 +1,7 @@
 //! Перетини фігур і все, що на них тримається: розрізати в точках перетину, обрізати зайвий шматок, провести ножем.
 //! Відрізки, дуги, кола й контури перетинаються точно; еліпси та криві — як ламана з кроком до 0,0001 мм і самі не ріжуться.
 use crate::nodes::{cross, insert_vertex, nearest, path_of, shape_of};
-use crate::{Bounds, Document, Edited, Object, Pt, Shape, Vertex};
+use crate::{Bounds, Document, Edited, Object, Pt, Shape, Vertex, tr};
 use std::f64::consts::TAU;
 
 /// Точки ближче одна до одної вважаються однією, мм.
@@ -203,18 +203,18 @@ fn crossings(doc: &Document, i: usize, others: impl Iterator<Item = usize>) -> V
 
 /// Обрізає об'єкт: прибирає той його шматок між перетинами з іншими видимими об'єктами, який найближчий до точки click.
 pub fn trim(doc: &Document, i: usize, click: Pt) -> Result<Edited, String> {
-    let s = &doc.objects.get(i).ok_or("Немає такого об'єкта")?.shape;
+    let s = &doc.objects.get(i).ok_or(tr("Немає такого об'єкта"))?.shape;
     if path_of(s).is_none() {
-        return Err("Обрізати можна відрізки, дуги, кола й контури; криву чи еліпс спершу розбийте на вузли".into());
+        return Err(tr("Обрізати можна відрізки, дуги, кола й контури; криву чи еліпс спершу розбийте на вузли").into());
     }
     let cuts = crossings(doc, i, 0..doc.objects.len());
-    let all = split_at(s, &cuts).filter(|p| p.len() > 1 || s.is_closed()).ok_or("Тут нема чого обрізати: об'єкт ні з чим не перетинається")?;
+    let all = split_at(s, &cuts).filter(|p| p.len() > 1 || s.is_closed()).ok_or(tr("Тут нема чого обрізати: об'єкт ні з чим не перетинається"))?;
     let far = |parts: &[Shape], k: usize| nearest(&parts[k], click).map_or(f64::MAX, |h| h.dist);
     let pick = |parts: &[Shape]| (0..parts.len()).min_by(|&a, &b| far(parts, a).total_cmp(&far(parts, b)));
     // ріжемо лише по краях шматка, що зникає: решта лишається цілою, а не дробиться на кожному перетині
-    let (a, b) = pick(&all).and_then(|k| all[k].ends()).ok_or("Тут нема чого обрізати")?;
-    let mut parts = split_at(s, &[a, b]).ok_or("Тут нема чого обрізати")?;
-    parts.remove(pick(&parts).ok_or("Тут нема чого обрізати")?);
+    let (a, b) = pick(&all).and_then(|k| all[k].ends()).ok_or(tr("Тут нема чого обрізати"))?;
+    let mut parts = split_at(s, &[a, b]).ok_or(tr("Тут нема чого обрізати"))?;
+    parts.remove(pick(&parts).ok_or(tr("Тут нема чого обрізати"))?);
     let mut out = rebuild(doc, |k| (k == i).then(|| parts.clone()));
     if parts.is_empty() {
         out.sel.clear();
@@ -225,7 +225,7 @@ pub fn trim(doc: &Document, i: usize, click: Pt) -> Result<Edited, String> {
 /// Ніж: розрізає вибрані об'єкти там, де їх перетинає відрізок a–b. Нічого не видаляє.
 pub fn knife(doc: &Document, sel: &[usize], a: Pt, b: Pt) -> Result<Edited, String> {
     if ![a.x, a.y, b.x, b.y].iter().all(|v| v.abs() < 1e12) || a.dist(b) < SAME {
-        return Err("Проведіть лінію розрізу".into());
+        return Err(tr("Проведіть лінію розрізу").into());
     }
     let blade = Shape::Line { a, b };
     let mut on = vec![false; doc.objects.len()];
@@ -237,7 +237,7 @@ pub fn knife(doc: &Document, sel: &[usize], a: Pt, b: Pt) -> Result<Edited, Stri
         done += 1;
         Some(parts)
     });
-    if done == 0 { Err("Лінія розрізу нічого не перетнула".into()) } else { Ok(out) }
+    if done == 0 { Err(tr("Лінія розрізу нічого не перетнула").into()) } else { Ok(out) }
 }
 
 /// Розрізає вибрані об'єкти в усіх точках, де вони перетинають один одного.
@@ -252,5 +252,5 @@ pub fn divide(doc: &Document, sel: &[usize]) -> Result<Edited, String> {
         done += 1;
         Some(parts)
     });
-    if done == 0 { Err("Вибрані об'єкти не перетинаються".into()) } else { Ok(out) }
+    if done == 0 { Err(tr("Вибрані об'єкти не перетинаються").into()) } else { Ok(out) }
 }

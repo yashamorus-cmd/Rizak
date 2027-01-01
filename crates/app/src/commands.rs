@@ -3,7 +3,7 @@ use crate::app::{App, Cmd};
 use crate::opened::Opened;
 use crate::text::{OBJECTS, count};
 use eframe::egui;
-use rizak_core::{Document, Object, Shape, duplicate, group, move_by, pt, remove, renew_groups, reorder, split_parts, ungroup, ungroup_all, units, with_groups};
+use rizak_core::{Document, Object, Shape, duplicate, group, move_by, pt, remove, renew_groups, reorder, split_parts, tr, ungroup, ungroup_all, units, with_groups};
 use std::collections::HashMap;
 
 /// Буфер усередині програми.
@@ -124,7 +124,7 @@ fn pieces(doc: &Document, sel: &[usize], whole: bool) -> Vec<Vec<usize>> {
 /// Коло чи відрізок із новими розмірами: міняється лише одна фігура.
 pub fn replace(doc: &Document, i: usize, shape: Shape) -> Result<rizak_core::Edited, String> {
     if !shape.is_finite() {
-        return Err("Неправильний розмір".into());
+        return Err(tr("Неправильний розмір").into());
     }
     let mut doc = doc.clone();
     doc.objects[i].shape = shape;

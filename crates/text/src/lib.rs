@@ -7,6 +7,7 @@
 //! let text = rizak_text::text_to_shapes(&font, "Їжак", &rizak_text::TextOptions { size, ..Default::default() })?;
 //! # Ok::<(), String>(())
 //! ```
+pub mod en;
 mod font;
 mod glyph;
 mod layout;

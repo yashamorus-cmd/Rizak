@@ -1,6 +1,6 @@
 use crate::Font;
 use crate::glyph::{self, Glyph};
-use rizak_core::{Affine, Bounds, Shape};
+use rizak_core::{Affine, Bounds, Shape, tf, tr};
 use rustybuzz::ttf_parser::{GlyphId, Tag};
 use rustybuzz::{Direction, Face, Feature, Script, ShapePlan, UnicodeBuffer, script, shape_with_plan};
 use std::collections::hash_map::Entry;
@@ -69,12 +69,12 @@ struct Placed {
 
 /// Табуляція — чотири пробіли; рядки ділять \n, \r\n та \r.
 pub fn text_to_shapes(font: &Font, text: &str, o: &TextOptions) -> Result<TextShapes, String> {
-    let within = |v: f64, min: f64, max: f64, what: &str| if (min..=max).contains(&v) { Ok(()) } else { Err(format!("{what} — від {min} до {max}")) };
-    within(o.size, 0.01, 10_000.0, "Розмір тексту, мм")?;
-    within(o.line_spacing, 0.0, 100.0, "Міжрядковий інтервал")?;
-    within(o.letter_spacing, -10_000.0, 10_000.0, "Відстань між літерами, мм")?;
+    let within = |v: f64, min: f64, max: f64, what: &str| if (min..=max).contains(&v) { Ok(()) } else { Err(tf!("{} — від {} до {}", what, min, max)) };
+    within(o.size, 0.01, 10_000.0, tr("Розмір тексту, мм"))?;
+    within(o.line_spacing, 0.0, 100.0, tr("Міжрядковий інтервал"))?;
+    within(o.letter_spacing, -10_000.0, 10_000.0, tr("Відстань між літерами, мм"))?;
     if text.chars().nth(MAX_CHARS).is_some() {
-        return Err(format!("Текст задовгий: понад {MAX_CHARS} символів"));
+        return Err(tf!("Текст задовгий: понад {} символів", MAX_CHARS));
     }
     let (text, o) = (text.replace("\r\n", "\n").replace('\r', "\n").replace('\t', "    "), *o);
     font.guarded(move |face, stop| Setter::new(face, &o, stop).set(&text, &o))
@@ -127,7 +127,7 @@ impl<'a, 'f> Setter<'a, 'f> {
                 out.bounds = [out.bounds, own].into_iter().flatten().reduce(Bounds::union);
             }
         }
-        if out.shapes.iter().all(Shape::is_finite) { Ok(out) } else { Err("Шрифт зіпсований: у літер неможливі розміри".into()) }
+        if out.shapes.iter().all(Shape::is_finite) { Ok(out) } else { Err(tr("Шрифт зіпсований: у літер неможливі розміри").into()) }
     }
 
     /// Літери рядка та його ширина в одиницях шрифту.
@@ -156,7 +156,7 @@ impl<'a, 'f> Setter<'a, 'f> {
                     x += f64::from(at.x_advance);
                 }
                 if self.points > MAX_POINTS {
-                    return Err("Напис завеликий: забагато точок у контурах літер".into());
+                    return Err(tr("Напис завеликий: забагато точок у контурах літер").into());
                 }
                 if self.stop.load(Ordering::Relaxed) {
                     return Err(String::new()); // відповіді вже ніхто не чекає

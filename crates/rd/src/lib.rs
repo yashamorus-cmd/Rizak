@@ -7,6 +7,8 @@
 //! з назв у MeerK40t (MIT, meerk40t/ruida/rdjob.py), позначено словами «зразком не підтверджено».
 pub mod codec;
 mod compare;
+pub mod en;
+pub mod name;
 mod read;
 mod write;
 

@@ -442,9 +442,9 @@ fn grid_array_has_every_copy_in_place() {
         for j in 0..rows {
             for i in 0..cols {
                 let off = pt(step.x * i as f64, step.y * j as f64);
-                for k in 0..n {
+                for (k, o) in d.objects.iter().enumerate() {
                     let idx = (j * cols + i) * n + k;
-                    let base = samples(&d.objects[k].shape, 0.01).0;
+                    let base = samples(&o.shape, 0.01).0;
                     let got = samples(&e.doc.objects[idx].shape, 0.01).0;
                     let want: Vec<P> = base.iter().map(|p| (p.0 + off.x, p.1 + off.y)).collect();
                     if want.len() != got.len() {
@@ -526,10 +526,10 @@ fn reversed_is_same_figure_walked_backwards() {
         if c0 {
             rel(area(&p1), area(&p0), 1e-9).map_err(|m| format!("площа: {m}"))?;
         }
-        if let (Some((a, b)), Some((c, d))) = (s.ends(), rv.ends()) {
-            if a.dist(d) > 1e-9 || b.dist(c) > 1e-9 {
-                return Err(format!("кінці не помінялись місцями: {a:?},{b:?} → {c:?},{d:?}"));
-            }
+        if let (Some((a, b)), Some((c, d))) = (s.ends(), rv.ends())
+            && (a.dist(d) > 1e-9 || b.dist(c) > 1e-9)
+        {
+            return Err(format!("кінці не помінялись місцями: {a:?},{b:?} → {c:?},{d:?}"));
         }
         Ok(())
     });

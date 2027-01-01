@@ -1,6 +1,6 @@
 //! Читання .rd: байти → команди → шари й рухи.
 use crate::codec::*;
-use rizak_core::{Pt, pt};
+use rizak_core::{Pt, pt, tf, tr};
 use std::fmt;
 
 /// Найбільший файл, байтів: гравіювання фото на весь стіл менше, а пам'ять під рухи більша за файл у кілька разів.
@@ -129,7 +129,7 @@ impl<'a> Command<'a> {
         let start = out.len();
         let done = self.put(out).and_then(|()| match &out[start..] {
             [first, rest @ ..] if *first >= 0x80 && rest.iter().all(|b| *b < 0x80) => Ok(()),
-            _ => Err(format!("Команда {self:?} має неправильні байти")),
+            _ => Err(tf!("Команда {} має неправильні байти", format!("{self:?}"))),
         });
         if done.is_err() {
             out.truncate(start);
@@ -200,48 +200,48 @@ impl<'a> Command<'a> {
 }
 
 fn power_code(table: &[[u8; 2]; LASERS], laser: usize, max: bool) -> Result<u8, String> {
-    table.get(laser).map(|pair| pair[usize::from(max)]).ok_or_else(|| format!("Немає лазера {}", laser + 1))
+    table.get(laser).map(|pair| pair[usize::from(max)]).ok_or_else(|| tf!("Немає лазера {}", laser + 1))
 }
 
 impl fmt::Display for Command<'_> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let mm = mm_from_um;
         let short = |d: i32| mm(i64::from(d));
-        let edge = |max| if max { "макс" } else { "мін" };
+        let edge = |max| if max { tr("макс") } else { tr("мін") };
         match *self {
-            Self::Origin(mode) => write!(f, "Початок координат: режим {mode:02X}"),
+            Self::Origin(mode) => f.write_str(&tf!("Початок координат: режим {}", format!("{mode:02X}"))),
             Self::Motion { cut, step } => {
-                f.write_str(if cut { "Різ " } else { "Перехід " })?;
-                match step {
-                    Step::To { x, y } => write!(f, "до ({}; {}) мм", mm(x), mm(y)),
-                    Step::By { dx, dy } => write!(f, "на ({}; {}) мм", short(dx), short(dy)),
-                    Step::ByX(d) => write!(f, "на {} мм по X", short(d)),
-                    Step::ByY(d) => write!(f, "на {} мм по Y", short(d)),
-                }
+                let kind = tr(if cut { "Різ" } else { "Перехід" });
+                f.write_str(&match step {
+                    Step::To { x, y } => tf!("{} до ({}; {}) мм", kind, mm(x), mm(y)),
+                    Step::By { dx, dy } => tf!("{} на ({}; {}) мм", kind, short(dx), short(dy)),
+                    Step::ByX(d) => tf!("{} на {} мм по X", kind, short(d)),
+                    Step::ByY(d) => tf!("{} на {} мм по Y", kind, short(d)),
+                })
             }
-            Self::LayerSpeed { layer, um_s } => write!(f, "Шар {layer}: швидкість {} мм/с", mm(um_s)),
-            Self::Speed(um_s) => write!(f, "Швидкість {} мм/с", mm(um_s)),
+            Self::LayerSpeed { layer, um_s } => f.write_str(&tf!("Шар {}: швидкість {} мм/с", layer, mm(um_s))),
+            Self::Speed(um_s) => f.write_str(&tf!("Швидкість {} мм/с", mm(um_s))),
             Self::LayerPower { layer, laser, max, raw } => {
-                write!(f, "Шар {layer}: лазер {}, {} {:.2} %", laser + 1, edge(max), power_to_percent(raw))
+                f.write_str(&tf!("Шар {}: лазер {}, {} {} %", layer, laser + 1, edge(max), format!("{:.2}", power_to_percent(raw))))
             }
-            Self::Power { laser, max, raw } => write!(f, "Лазер {}, {} {:.2} %", laser + 1, edge(max), power_to_percent(raw)),
+            Self::Power { laser, max, raw } => f.write_str(&tf!("Лазер {}, {} {} %", laser + 1, edge(max), format!("{:.2}", power_to_percent(raw)))),
             Self::LayerColor { layer, bgr } => {
                 let [r, g, b] = rgb(bgr);
-                write!(f, "Шар {layer}: колір #{r:02X}{g:02X}{b:02X}")
+                f.write_str(&tf!("Шар {}: колір {}", layer, format!("#{r:02X}{g:02X}{b:02X}")))
             }
-            Self::LayerMode { layer, mode } => write!(f, "Шар {layer}: режим {mode}"),
-            Self::LastLayer(layer) => write!(f, "Останній шар {layer}"),
-            Self::BeginLayer(layer) => write!(f, "Початок шару {layer}"),
-            Self::Flag(0x12) => f.write_str("Обдув вимкнено"),
-            Self::Flag(0x13) => f.write_str("Обдув увімкнено"),
-            Self::Flag(v) => write!(f, "Ознака CA 01 {v:02X}"),
-            Self::Delay { off, us } => write!(f, "Затримка {}: {us} мкс", if off { "вимкнення" } else { "увімкнення" }),
-            Self::LayerCorner { code, layer, x, y } => write!(f, "Шар {layer}: межа E7 {code:02X} ({}; {}) мм", mm(x), mm(y)),
-            Self::Corner { code, x, y } => write!(f, "{} ({}; {}) мм", corner_name(code).unwrap_or("Межа"), mm(x), mm(y)),
-            Self::Array { columns, rows, x, y, .. } => write!(f, "Масив {columns}×{rows}, ({}; {}) мм", mm(x), mm(y)),
-            Self::FileSum(v) => write!(f, "Сума файла {v}"),
-            Self::End => f.write_str("Кінець файла"),
-            Self::Raw(_) => f.write_str("Невідома команда"),
+            Self::LayerMode { layer, mode } => f.write_str(&tf!("Шар {}: режим {}", layer, mode)),
+            Self::LastLayer(layer) => f.write_str(&tf!("Останній шар {}", layer)),
+            Self::BeginLayer(layer) => f.write_str(&tf!("Початок шару {}", layer)),
+            Self::Flag(0x12) => f.write_str(tr("Обдув вимкнено")),
+            Self::Flag(0x13) => f.write_str(tr("Обдув увімкнено")),
+            Self::Flag(v) => f.write_str(&tf!("Ознака CA 01 {}", format!("{v:02X}"))),
+            Self::Delay { off, us } => f.write_str(&if off { tf!("Затримка вимкнення: {} мкс", us) } else { tf!("Затримка увімкнення: {} мкс", us) }),
+            Self::LayerCorner { code, layer, x, y } => f.write_str(&tf!("Шар {}: межа E7 {} ({}; {}) мм", layer, format!("{code:02X}"), mm(x), mm(y))),
+            Self::Corner { code, x, y } => f.write_str(&tf!("{} ({}; {}) мм", tr(corner_name(code).unwrap_or("Межа")), mm(x), mm(y))),
+            Self::Array { columns, rows, x, y, .. } => f.write_str(&tf!("Масив {}×{}, ({}; {}) мм", columns, rows, mm(x), mm(y))),
+            Self::FileSum(v) => f.write_str(&tf!("Сума файла {}", v)),
+            Self::End => f.write_str(tr("Кінець файла")),
+            Self::Raw(_) => f.write_str(tr("Невідома команда")),
         }
     }
 }
@@ -284,7 +284,7 @@ impl RdFile {
     /// Ключ визначається за вмістом.
     pub fn parse(data: &[u8]) -> Result<Self, String> {
         check_size(data)?;
-        let magic = guess_magic(data).ok_or("Це не файл .rd: не видно його початку або кінця. Можливо, файл обрізано")?;
+        let magic = guess_magic(data).ok_or(tr("Це не файл .rd: не видно його початку або кінця. Можливо, файл обрізано"))?;
         Self::parse_with(data, magic)
     }
 
@@ -293,22 +293,22 @@ impl RdFile {
         let file = Self { magic, plain: data.iter().map(|b| unscramble(*b, magic)).collect() };
         let mut commands = file.commands();
         if !matches!(commands.next(), Some(Command::Origin(_))) {
-            return Err(format!("Це не файл .rd з ключем {magic:#04X}: немає початку"));
+            return Err(tf!("Це не файл .rd з ключем {}: немає початку", format!("{magic:#04X}")));
         }
         let (mut total, mut known, mut last) = (1, 1, None);
         for c in commands {
             if last == Some(Command::End) {
-                return Err("Файл .rd пошкоджено: після кінця є ще дані".into());
+                return Err(tr("Файл .rd пошкоджено: після кінця є ще дані").into());
             }
             total += 1;
             known += usize::from(!matches!(c, Command::Raw(_)));
             last = Some(c);
         }
         if last != Some(Command::End) {
-            return Err("Файл .rd обрізано: немає кінця".into());
+            return Err(tr("Файл .rd обрізано: немає кінця").into());
         }
         if known * KNOWN_SHARE < total {
-            return Err(format!("Це не файл .rd або ключ {magic:#04X} неправильний: команди невідомі"));
+            return Err(tf!("Це не файл .rd або ключ {} неправильний: команди невідомі", format!("{magic:#04X}")));
         }
         Ok(file)
     }
@@ -328,9 +328,9 @@ impl RdFile {
         let mut at = None;
         for (i, c) in self.commands().enumerate() {
             if c.damaged() {
-                return Err(format!("Файл .rd пошкоджено: команда {i} має неправильну довжину"));
+                return Err(tf!("Файл .rd пошкоджено: команда {} має неправильну довжину", i));
             }
-            job.apply(c, &mut layer, &mut at).map_err(|e| format!("Команда {i}: {e}"))?;
+            job.apply(c, &mut layer, &mut at).map_err(|e| tf!("Команда {}: {}", i, e))?;
         }
         Ok(job)
     }
@@ -338,8 +338,8 @@ impl RdFile {
 
 fn check_size(data: &[u8]) -> Result<(), String> {
     match data.len() {
-        0 => Err("Файл порожній".into()),
-        n if n > MAX_FILE => Err(format!("Файл завеликий: понад {} МБ", MAX_FILE >> 20)),
+        0 => Err(tr("Файл порожній").into()),
+        n if n > MAX_FILE => Err(tf!("Файл завеликий: понад {} МБ", MAX_FILE >> 20)),
         _ => Ok(()),
     }
 }
@@ -439,7 +439,7 @@ impl Job {
     }
 
     fn apply(&mut self, c: Command, current: &mut Option<u8>, at: &mut Option<(i64, i64)>) -> Result<(), String> {
-        let body = current.ok_or("немає шару, до якого вона належить");
+        let body = current.ok_or_else(|| tr("немає шару, до якого вона належить"));
         match c {
             Command::LayerSpeed { layer, um_s } => self.entry(layer).header.speed = Some(mm_from_um(um_s)),
             Command::LayerPower { layer, laser, max, raw } => self.entry(layer).header.set_power(laser, max, raw),
@@ -455,7 +455,7 @@ impl Job {
             Command::Power { laser, max, raw } => self.entry(body?).body.set_power(laser, max, raw),
             Command::Flag(v @ (0x12 | 0x13)) => self.entry(body?).air = Some(v == 0x13),
             Command::Motion { cut, step } => {
-                let (x, y) = go(step, *at).ok_or("відносний рух без початкового положення або надто далекий")?;
+                let (x, y) = go(step, *at).ok_or_else(|| tr("відносний рух без початкового положення або надто далекий"))?;
                 *at = Some((x, y));
                 self.moves.push(Move { layer: body?, cut, to: point(x, y) });
             }

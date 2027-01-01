@@ -3,15 +3,14 @@ use crate::app::App;
 use crate::export::RdKey;
 use crate::jobs::Jobs;
 use crate::leads::LeadSet;
-use crate::machine::Machines;
-use crate::materials::Materials;
 use crate::props::field;
+use crate::recent::Recent;
+use crate::settings::Store;
 use crate::text::{num, parse_num, size};
 use crate::tools::Snap;
 use eframe::egui;
-use rizak_core::{Bounds, Pt, pt};
-use rizak_formats::save_atomic;
-use std::path::{Path, PathBuf};
+use rizak_core::{Bounds, Pt, pt, tf, tr};
+use std::path::PathBuf;
 
 /// Лівий нижній кут поля — завжди (0, 0).
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -80,11 +79,6 @@ impl Desk {
     }
 }
 
-fn save(path: &Path, text: &str) -> Result<(), String> {
-    path.parent().map_or(Ok(()), std::fs::create_dir_all).map_err(|e| e.to_string())?;
-    save_atomic(path, text.as_bytes())
-}
-
 /// Файл налаштувань у теці, прийнятій у цій системі.
 pub fn settings_file() -> Option<PathBuf> {
     let var = |name| std::env::var_os(name).map(PathBuf::from).filter(|p| p.is_absolute());
@@ -101,37 +95,59 @@ pub fn settings_file() -> Option<PathBuf> {
 impl App {
     /// Читає налаштування й далі пише в цей файл кожну їх зміну.
     pub fn remember(mut self, path: Option<PathBuf>) -> App {
-        if let Some(b) = path.as_ref().and_then(|p| std::fs::read(p).ok()) {
-            let text = String::from_utf8_lossy(&b);
-            self.set_desk(Desk::parse(&text));
-            self.machines = Machines::parse(&text);
-            self.materials = Materials::parse(&text);
-            self.jobs = Jobs::parse(&text);
-            self.leads = LeadSet::parse(&text);
-            self.rd_key = RdKey::parse(&text);
-        }
-        self.settings = path;
+        let (store, text, trouble) = Store::open(path);
+        self.read_settings(&text);
+        self.settings = store;
+        self.settings.settle(&self.settings_text());
+        self.error = trouble.or(self.error);
         self
     }
 
-    pub fn set_desk(&mut self, desk: Desk) {
-        let old = std::mem::replace(&mut self.canvas.set.desk, desk);
-        if old == desk {
-            return;
+    /// Налаштування з тексту файла — у пам'ять, без запису назад. Відкриті вікна матеріалу й станка лишаються.
+    fn read_settings(&mut self, text: &str) {
+        self.place_desk(Desk::parse(text));
+        self.machines.reread(text);
+        self.materials.reread(text);
+        self.jobs = Jobs::parse(text);
+        self.leads = LeadSet::parse(text);
+        self.rd_key = RdKey::parse(text);
+        self.recent = Recent::parse(text);
+        self.language = crate::language::chosen(text).or(self.language);
+        if let Some(lang) = self.language {
+            rizak_core::set_lang(lang);
         }
+    }
+    fn settings_text(&self) -> String {
+        let language = self.language.map(crate::language::line).unwrap_or_default();
+        self.canvas.set.desk.text() + &self.machines.text() + &self.materials.text() + &self.jobs.text() + &self.leads.text() + &self.rd_key.text() + &self.recent.text() + &language
+    }
+
+    /// Нове поле; чи воно справді змінилося.
+    fn place_desk(&mut self, desk: Desk) -> bool {
+        let old = std::mem::replace(&mut self.canvas.set.desk, desk);
         if (old.width, old.height) != (desk.width, desk.height) {
             (self.nesting.options.width, self.nesting.options.height) = (desk.width, desk.height);
             if let Some(o) = &mut self.opened {
                 o.view = None; // щоб нове поле було видно цілим
             }
         }
-        self.save_settings();
+        old != desk
+    }
+    pub fn set_desk(&mut self, desk: Desk) {
+        if self.place_desk(desk) {
+            self.save_settings();
+        }
     }
 
     pub fn save_settings(&mut self) {
-        let text = self.canvas.set.desk.text() + &self.machines.text() + &self.materials.text() + &self.jobs.text() + &self.leads.text() + &self.rd_key.text();
-        if let Some(Err(e)) = self.settings.as_ref().map(|p| save(p, &text)) {
-            self.error = Some(format!("Не вдалося запам'ятати налаштування: {e}"));
+        match self.settings.save(&self.settings_text()) {
+            Ok(None) => {}
+            // інше вікно Rizak теж щось змінило: беремо його зміни до себе, щоб наступний запис їх не затер
+            Ok(Some(text)) => {
+                self.read_settings(&text);
+                self.settings.settle(&self.settings_text());
+            }
+            Err(e) => self.error = Some(tf!("Не вдалося запам'ятати налаштування: {}", e)),
         }
     }
 
@@ -140,16 +156,16 @@ impl App {
         let mut d = self.canvas.set.desk;
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            ui.checkbox(&mut d.show, "Поле").on_hover_text("Робоче поле, у файл не записується");
-            if let Some(w) = field(ui, "Ширина поля", &num(d.width), 46.0).and_then(|t| side(&t)) {
+            ui.checkbox(&mut d.show, tr("Поле")).on_hover_text(tr("Робоче поле, у файл не записується"));
+            if let Some(w) = field(ui, tr("Ширина поля"), &num(d.width), 46.0).and_then(|t| side(&t)) {
                 d.width = w;
             }
             ui.label("×");
-            if let Some(h) = field(ui, "Висота поля", &num(d.height), 46.0).and_then(|t| side(&t)) {
+            if let Some(h) = field(ui, tr("Висота поля"), &num(d.height), 46.0).and_then(|t| side(&t)) {
                 d.height = h;
             }
-            ui.label("мм");
-            ui.menu_button("Розміри", |ui| {
+            ui.label(tr("мм"));
+            ui.menu_button(tr("Розміри"), |ui| {
                 for (name, w, h) in PRESETS {
                     if ui.selectable_label((d.width, d.height) == (w, h), format!("{name}{}", size(w, h))).clicked() {
                         (d.width, d.height) = (w, h);

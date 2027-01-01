@@ -4,7 +4,7 @@
 //! на самому контурі за будь-якого радіуса, і коло — це дві сторони, а не сотні.
 use crate::contour::{Contour, TINY, contours, duplicates, outline};
 use crate::edit::picks;
-use crate::{Document, Object, Pt, Shape, Vertex, pt};
+use crate::{Document, Object, Pt, Shape, Vertex, pt, tf, tr};
 use std::f64::consts::{PI, TAU};
 
 /// Найбільше ліній за раз. Кожна — окремий об'єкт креслення: його малюють, впорядковують і тримають в історії.
@@ -44,17 +44,17 @@ pub struct Hatched {
 /// Контур усередині контуру — отвір, в отворі — знову фігура.
 pub fn hatch(doc: &Document, sel: &[usize], layer: usize, o: &HatchOptions) -> Result<Hatched, String> {
     if !o.step.is_finite() || o.step < MIN_STEP {
-        return Err("Крок заливки має бути не меншим за 0,01 мм".into());
+        return Err(tr("Крок заливки має бути не меншим за 0,01 мм").into());
     }
     if !o.angle.is_finite() {
-        return Err("Кут заливки: потрібне число".into());
+        return Err(tr("Кут заливки: потрібне число").into());
     }
     if layer >= doc.layers.len() {
-        return Err(format!("Немає шару з номером {layer}"));
+        return Err(tf!("Немає шару з номером {}", layer));
     }
     let picked = Document { layers: vec![], objects: picks(doc, sel).into_iter().map(|i| doc.objects[i].clone()).collect() };
     if picked.objects.iter().any(|o| !o.shape.is_finite()) {
-        return Err("Серед вибраного є фігура з неправильними координатами".into());
+        return Err(tr("Серед вибраного є фігура з неправильними координатами").into());
     }
     let (rings, open) = rings(&picked);
     let passes: Vec<Rows> = [Some(o.angle), o.cross.then_some(o.angle + 90.0)].into_iter().flatten().map(|a| Rows::new(a, o.step)).collect();
@@ -62,7 +62,7 @@ pub fn hatch(doc: &Document, sel: &[usize], layer: usize, o: &HatchOptions) -> R
     // рахуємо до побудови: хибний крок чи величезна фігура інакше забрали б усю пам'ять
     let crossings: f64 = sides.iter().flatten().flatten().map(|s| s.rows().1).sum();
     if crossings > 2.0 * MAX_LINES as f64 {
-        return Err(format!("Заливка має понад {MAX_LINES} ліній: збільште крок або виберіть менше"));
+        return Err(tf!("Заливка має понад {} ліній: збільште крок або виберіть менше", MAX_LINES));
     }
     let extra = repeated(&picked, &rings);
     let mut hit = extra.clone();

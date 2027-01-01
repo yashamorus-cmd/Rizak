@@ -46,6 +46,11 @@ pub enum Icon {
     Text,
     Sun,
     Moon,
+    Minimize,
+    Maximize,
+    /// Вікно назад до меншого розміру: два квадрати.
+    Restore,
+    Close,
 }
 
 type Line = Vec<(f32, f32)>;
@@ -164,7 +169,7 @@ fn lines(icon: Icon) -> Vec<Line> {
             l
         }
         Icon::Fit => {
-            let corner = vec![(3., 7.), (3., 3.), (7., 3.)];
+            let corner = [(3., 7.), (3., 3.), (7., 3.)];
             let turn = |x: bool, y: bool| corner.iter().map(|p| (if x { 20.0 - p.0 } else { p.0 }, if y { 20.0 - p.1 } else { p.1 })).collect();
             vec![turn(false, false), turn(true, false), turn(true, true), turn(false, true), vec![(7., 7.), (13., 7.), (13., 13.), (7., 13.), (7., 7.)]]
         }
@@ -193,6 +198,10 @@ fn lines(icon: Icon) -> Vec<Line> {
             l.push(l[0]);
             vec![l]
         }
+        Icon::Minimize => vec![vec![(5.5, 14.0), (14.5, 14.0)]],
+        Icon::Maximize => vec![vec![(5.5, 5.5), (14.5, 5.5), (14.5, 14.5), (5.5, 14.5), (5.5, 5.5)]],
+        Icon::Restore => vec![vec![(5.0, 8.0), (12.0, 8.0), (12.0, 15.0), (5.0, 15.0), (5.0, 8.0)], vec![(8.0, 8.0), (8.0, 5.0), (15.0, 5.0), (15.0, 12.0), (12.0, 12.0)]],
+        Icon::Close => vec![vec![(5.5, 5.5), (14.5, 14.5)], vec![(14.5, 5.5), (5.5, 14.5)]],
     }
 }
 

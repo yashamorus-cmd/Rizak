@@ -8,7 +8,7 @@ use crate::text::{OBJECTS, count, describe, num, parse_num};
 use crate::theme;
 use crate::tools::compass;
 use eframe::egui::{self, Align, ComboBox, Event, Key, Layout, RichText, Sense, Stroke, TextEdit, Vec2, vec2};
-use rizak_core::{Anchor, Axis, Bounds, Pt, Shape, Spread, align, distribute, explode, join, mirror_x, mirror_y, place, pt, resize, rotate, set_layer};
+use rizak_core::{Anchor, Axis, Bounds, Pt, Shape, Spread, align, distribute, explode, join, mirror_x, mirror_y, place, pt, resize, rotate, set_layer, tf, tr};
 
 pub struct Props {
     /// Опорна точка: від неї міряємо X і Y, вона нерухома при зміні розміру й повороті.
@@ -39,7 +39,7 @@ fn spot(b: &Bounds, a: (Anchor, Anchor)) -> Pt {
 pub fn field(ui: &mut egui::Ui, name: &str, shown: &str, width: f32) -> Option<String> {
     let id = egui::Id::unique(("field", name));
     let (now, lost) = ui.memory(|m| (m.has_focus(id), m.had_focus_last_frame(id)));
-    let mut text = Some(shown.to_owned()).filter(|_| !now && !lost).or_else(|| ui.data(|d| d.get_temp(id))).unwrap_or_else(|| shown.to_owned());
+    let mut text = (!now && !lost).then(|| shown.to_owned()).or_else(|| ui.data(|d| d.get_temp(id))).unwrap_or_else(|| shown.to_owned());
     // таблиця дає полю ширину своєї колонки з минулого кадру: раз звузившись, воно вже не розширилося б і ховало цифри
     let edit = |ui: &mut egui::Ui| {
         if width.is_finite() {
@@ -103,7 +103,7 @@ pub fn anchors(ui: &mut egui::Ui, a: &mut (Anchor, Anchor), tip: &str) {
         for (y, ay) in ANCHORS.into_iter().enumerate() {
             let c = egui::Rect::from_min_size(r.min + vec2(x as f32, 2.0 - y as f32) * 18.0, Vec2::splat(18.0));
             let resp = ui.interact(c, ui.scope_id().with(("anchor", x, y)), Sense::click()).on_hover_text(tip);
-            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *a == (ax, ay), side_name((ax, ay))));
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, *a == (ax, ay), tr(side_name((ax, ay)))));
             let (on, hot) = (*a == (ax, ay), resp.hovered());
             let (size, fill) = if on { (10.0, p.accent) } else { (7.0, if hot { p.hover } else { p.panel }) };
             ui.painter().rect(
@@ -131,13 +131,13 @@ impl App {
         ui.spacing_mut().item_spacing = vec2(6.0, 5.0);
         let title = match sel {
             [i] => describe(&doc.objects[*i].shape),
-            _ if s.one_group => format!("Група: {}", count(sel.len(), OBJECTS)),
-            _ if s.groups > 0 => format!("Вибрано {}, груп: {}", count(sel.len(), OBJECTS), s.groups),
-            _ => format!("Вибрано {}", count(sel.len(), OBJECTS)),
+            _ if s.one_group => tf!("Група: {}", count(sel.len(), OBJECTS)),
+            _ if s.groups > 0 => tf!("Вибрано {}, груп: {}", count(sel.len(), OBJECTS), s.groups),
+            _ => tf!("Вибрано {}", count(sel.len(), OBJECTS)),
         };
         ui.horizontal(|ui| {
             ui.label(RichText::new(title).strong().color(p.accent));
-            let length = format!("{} {} мм", if many { "разом" } else { "довжина" }, num(s.length));
+            let length = tf!(if many { "разом {} мм" } else { "довжина {} мм" }, num(s.length));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| ui.add(egui::Label::new(RichText::new(length).color(p.weak)).truncate()));
         });
         if let Some(b) = s.bounds {
@@ -145,7 +145,7 @@ impl App {
             let at = spot(&b, a);
             let width = ((ui.available_width() - 130.0) * 0.5).clamp(50.0, 100.0);
             ui.horizontal(|ui| {
-                anchors(ui, &mut self.props.anchor, "Опорна точка: відлік X і Y, лишається на місці");
+                anchors(ui, &mut self.props.anchor, tr("Опорна точка: відлік X і Y, лишається на місці"));
                 egui::Grid::new("place").num_columns(4).min_col_width(0.0).spacing([6.0, 5.0]).show(ui, |ui| {
                     if let Some(x) = number(ui, "X", at.x, width) {
                         out = Some(place(doc, sel, a, pt(x, at.y)));
@@ -154,31 +154,31 @@ impl App {
                         out = Some(place(doc, sel, a, pt(at.x, y)));
                     }
                     ui.end_row();
-                    if let Some(w) = number(ui, "Ш", b.width(), width) {
+                    if let Some(w) = number(ui, tr("Ш"), b.width(), width) {
                         out = Some(resize(doc, sel, Some(w), None, a, *keep));
                     }
-                    if let Some(h) = number(ui, "В", b.height(), width) {
+                    if let Some(h) = number(ui, tr("В"), b.height(), width) {
                         out = Some(resize(doc, sel, None, Some(h), a, *keep));
                     }
                     ui.end_row();
                 });
             });
-            ui.checkbox(keep, "Зберігати пропорції").on_hover_text("Інакше кола стануть еліпсами, а контури з дугами розпадуться");
+            ui.checkbox(keep, tr("Зберігати пропорції")).on_hover_text(tr("Інакше кола стануть еліпсами, а контури з дугами розпадуться"));
             // розміри самої фігури
             if let [i] = *sel {
                 ui.horizontal(|ui| match doc.objects[i].shape {
                     Shape::Circle { c, r } => {
-                        if let Some(d) = number(ui, "Діаметр", r * 2.0, width) {
+                        if let Some(d) = number(ui, tr("Діаметр"), r * 2.0, width) {
                             out = Some(replace(doc, i, Shape::Circle { c, r: d * 0.5 }));
                         }
                     }
                     Shape::Line { a, b } => {
                         let (len, deg) = (a.dist(b), (b - a).angle().to_degrees());
                         let line = |len: f64, dir: Pt| replace(doc, i, Shape::Line { a, b: a + dir * len });
-                        if let Some(l) = number(ui, "Довжина", len, width).filter(|l| *l > 0.0 && len > 0.0) {
+                        if let Some(l) = number(ui, tr("Довжина"), len, width).filter(|l| *l > 0.0 && len > 0.0) {
                             out = Some(line(l, (b - a) * (1.0 / len)));
                         }
-                        if let Some(d) = number(ui, "Кут, °", deg, width) {
+                        if let Some(d) = number(ui, tr("Кут, °"), deg, width) {
                             out = Some(line(len, compass(d)));
                         }
                     }
@@ -192,12 +192,12 @@ impl App {
                         out = Some(make());
                     }
                 };
-                act(Icon::TurnLeft, "Повернути на 90° ліворуч", &|| rotate(doc, sel, 90f64.to_radians(), at));
-                act(Icon::TurnRight, "Повернути на 90° праворуч", &|| rotate(doc, sel, -90f64.to_radians(), at));
-                act(Icon::MirrorX, "Дзеркало по горизонталі", &|| mirror_x(doc, sel, b.center().x));
-                act(Icon::MirrorY, "Дзеркало по вертикалі", &|| mirror_y(doc, sel, b.center().y));
+                act(Icon::TurnLeft, tr("Повернути на 90° ліворуч"), &|| rotate(doc, sel, 90f64.to_radians(), at));
+                act(Icon::TurnRight, tr("Повернути на 90° праворуч"), &|| rotate(doc, sel, -90f64.to_radians(), at));
+                act(Icon::MirrorX, tr("Дзеркало по горизонталі"), &|| mirror_x(doc, sel, b.center().x));
+                act(Icon::MirrorY, tr("Дзеркало по вертикалі"), &|| mirror_y(doc, sel, b.center().y));
                 ui.add_space(4.0);
-                if let Some(deg) = number(ui, "Поворот, °", 0.0, 46.0) {
+                if let Some(deg) = number(ui, tr("Поворот, °"), 0.0, 46.0) {
                     out = Some(rotate(doc, sel, deg.to_radians(), at));
                 }
             });
@@ -206,19 +206,19 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 let sides = [
-                    (Icon::AlignX(0), "Вирівняти ліві краї", Some(Anchor::Min), None),
-                    (Icon::AlignX(1), "Вирівняти центри по вертикальній лінії", Some(Anchor::Mid), None),
-                    (Icon::AlignX(2), "Вирівняти праві краї", Some(Anchor::Max), None),
-                    (Icon::AlignY(2), "Вирівняти верхні краї", None, Some(Anchor::Max)),
-                    (Icon::AlignY(1), "Вирівняти центри по горизонтальній лінії", None, Some(Anchor::Mid)),
-                    (Icon::AlignY(0), "Вирівняти нижні краї", None, Some(Anchor::Min)),
+                    (Icon::AlignX(0), tr("Вирівняти ліві краї"), Some(Anchor::Min), None),
+                    (Icon::AlignX(1), tr("Вирівняти центри по вертикальній лінії"), Some(Anchor::Mid), None),
+                    (Icon::AlignX(2), tr("Вирівняти праві краї"), Some(Anchor::Max), None),
+                    (Icon::AlignY(2), tr("Вирівняти верхні краї"), None, Some(Anchor::Max)),
+                    (Icon::AlignY(1), tr("Вирівняти центри по горизонтальній лінії"), None, Some(Anchor::Mid)),
+                    (Icon::AlignY(0), tr("Вирівняти нижні краї"), None, Some(Anchor::Min)),
                 ];
                 for (icon, tip, x, y) in sides {
                     if icons::button(ui, icon, "", tip, true, false) {
                         out = Some(align(doc, &groups(doc, sel), x, y, None));
                     }
                 }
-                for (icon, tip, axis) in [(Icon::SpreadX, "Однакові проміжки по горизонталі", Axis::X), (Icon::SpreadY, "Однакові проміжки по вертикалі", Axis::Y)]
+                for (icon, tip, axis) in [(Icon::SpreadX, tr("Однакові проміжки по горизонталі"), Axis::X), (Icon::SpreadY, tr("Однакові проміжки по вертикалі"), Axis::Y)]
                 {
                     if icons::button(ui, icon, "", tip, sel.len() > 2, false) {
                         out = Some(distribute(doc, &groups(doc, sel), axis, Spread::Gaps));
@@ -230,9 +230,9 @@ impl App {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 for (icon, label, tip, on, c) in [
-                    (Icon::Group, "Згрупувати", "Згрупувати (Ctrl+G)", s.can_group(), Cmd::Group),
-                    (Icon::Ungroup, "", "Розгрупувати (Ctrl+U)", s.grouped, Cmd::Ungroup),
-                    (Icon::UngroupAll, "", "Розгрупувати все", s.grouped, Cmd::UngroupAll),
+                    (Icon::Group, tr("Згрупувати"), tr("Згрупувати (Ctrl+G)"), s.can_group(), Cmd::Group),
+                    (Icon::Ungroup, "", tr("Розгрупувати (Ctrl+U)"), s.grouped, Cmd::Ungroup),
+                    (Icon::UngroupAll, "", tr("Розгрупувати все"), s.grouped, Cmd::UngroupAll),
                 ] {
                     if icons::button(ui, icon, label, tip, on, false) {
                         cmd = Some(c);
@@ -241,17 +241,17 @@ impl App {
             });
         }
         ui.horizontal(|ui| {
-            let tip = format!("Допуск {} мм — у вкладці «Перевірка»", num(self.tol));
-            if ui.add_enabled(many, egui::Button::new("З'єднати в контур")).on_hover_text(&tip).on_disabled_hover_text(tip).clicked() {
+            let tip = tf!("Допуск {} мм — у вкладці «Перевірка»", num(self.tol));
+            if ui.add_enabled(many, egui::Button::new(tr("З'єднати в контур"))).on_hover_text(&tip).on_disabled_hover_text(tip).clicked() {
                 out = Some(join(doc, sel, self.tol).and_then(|e| {
                     if e.doc == **doc {
-                        Err(format!("Кінці ліній не сходяться ближче ніж на {} мм або лінії на різних шарах.", num(self.tol)))
+                        Err(tf!("Кінці ліній не сходяться ближче ніж на {} мм або лінії на різних шарах.", num(self.tol)))
                     } else {
                         Ok(e)
                     }
                 }));
             }
-            if ui.add_enabled(s.paths, egui::Button::new("Розбити на відрізки")).clicked() {
+            if ui.add_enabled(s.paths, egui::Button::new(tr("Розбити на відрізки"))).clicked() {
                 out = Some(explode(doc, sel));
             }
         });
@@ -260,8 +260,8 @@ impl App {
             out = self.props.arrays.show(ui, doc, sel, &b, spot(&b, self.props.anchor)).or(out);
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Шар").color(p.weak));
-            let now = s.layer.map_or("різні", |l| doc.layers[l].name.as_str());
+            ui.label(RichText::new(tr("Шар")).color(p.weak));
+            let now = s.layer.map_or(tr("різні"), |l| doc.layers[l].name.as_str());
             ComboBox::from_id_salt("layer").selected_text(now).truncate().width(ui.available_width() - 8.0).show_ui(ui, |ui| {
                 for (l, layer) in doc.layers.iter().enumerate() {
                     if ui.selectable_label(s.layer == Some(l), &layer.name).clicked() {

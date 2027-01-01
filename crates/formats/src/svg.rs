@@ -1,6 +1,6 @@
 //! Читання й запис SVG.
 use crate::{Import, Level, Report, Units};
-use rizak_core::{Affine, Bounds, Document, Layer, Object, Pt, Shape, Spline, Vertex, pt};
+use rizak_core::{Affine, Bounds, Document, Layer, Object, Pt, Shape, Spline, Vertex, pt, tf, tr};
 use roxmltree::{Document as Xml, Node, NodeId, ParsingOptions};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::f64::consts::{FRAC_PI_2, PI, TAU};
@@ -17,6 +17,8 @@ const MAX_DEPTH: usize = 100;
 const MAX_ENTITIES: usize = 100 << 20;
 /// Вузлів у розібраному XML: кожен займає десь 80 байтів.
 const MAX_NODES: u32 = 20_000_000;
+/// Властивостей одного елемента: розбирач порівнює кожну з кожною. У справжніх файлах їх десятки.
+const MAX_ATTRIBUTES: usize = 2000;
 /// Відрізків одного контуру, поки він розбирається: літера в path може коштувати сотню байтів.
 const MAX_SEGMENTS: usize = 5_000_000;
 /// Різних записів у звіті. Більше людина не прочитає.
@@ -43,19 +45,20 @@ pub fn read_svg(bytes: Vec<u8>) -> Result<Import, String> {
         let (text, lossy) = decode(bytes)?;
         check_entities(&text)?;
         // DOCTYPE дозволено, але зовнішніх файлів розбирач не відкриває: entity_resolver порожній
-        let xml = Xml::parse_with_options(&text, ParsingOptions { allow_dtd: true, nodes_limit: MAX_NODES, ..Default::default() }).map_err(|e| format!("Не вдалося прочитати SVG: {e}"))?;
+        let options = ParsingOptions { allow_dtd: true, nodes_limit: MAX_NODES, ..Default::default() };
+        let xml = Xml::parse_with_options(&text, options).map_err(|e| tf!("Не вдалося прочитати SVG: {}", e))?;
         if xml.root_element().tag_name().name() != "svg" {
-            return Err("Це не SVG: у файлі немає елемента svg.".into());
+            return Err(tr("Це не SVG: у файлі немає елемента svg.").into());
         }
         let css = xml.descendants().filter(|n| n.tag_name().name() == "style").flat_map(|n| n.children().filter_map(|t| t.text())).collect::<Vec<_>>().join("\n");
         let css = strip_comments(&css);
         let mut r = Reader::new(&xml, &css, text.len());
         if lossy {
-            r.note("Файл не в кодуванні UTF-8: назви шарів можуть бути зіпсовані");
+            r.note(tr("Файл не в кодуванні UTF-8: назви шарів можуть бути зіпсовані"));
         }
         Ok(r.run(xml.root_element(), text.contains("Adobe Illustrator")))
     }))
-    .unwrap_or_else(|_| Err("Файл пошкоджено: його не вдалося розібрати.".into()))
+    .unwrap_or_else(|_| Err(tr("Файл пошкоджено: його не вдалося розібрати.").into()))
 }
 
 /// Текст файла; другий результат — чи довелося замінити незрозумілі літери.
@@ -65,7 +68,7 @@ fn decode(bytes: Vec<u8>) -> Result<(String, bool), String> {
         (String::from_utf16_lossy(&v), false)
     };
     Ok(match bytes.as_slice() {
-        [0x1f, 0x8b, ..] => return Err("Це стиснений SVG (svgz): спершу розпакуйте його або збережіть як звичайний SVG.".into()),
+        [0x1f, 0x8b, ..] => return Err(tr("Це стиснений SVG (svgz): спершу розпакуйте його або збережіть як звичайний SVG.").into()),
         [0xff, 0xfe, ..] => wide(u16::from_le_bytes),
         [0xfe, 0xff, ..] => wide(u16::from_be_bytes),
         _ => match String::from_utf8(bytes) {
@@ -78,24 +81,53 @@ fn decode(bytes: Vec<u8>) -> Result<(String, bool), String> {
 /// Сутності XML можуть роздути маленький файл до гігабайтів ще під час розбору.
 fn check_entities(text: &str) -> Result<(), String> {
     let refs = |s: &str| s.match_indices('&').filter(|(i, _)| s.as_bytes().get(i + 1) != Some(&b'#')).count();
-    let mut longest = 0;
+    let (mut longest, mut quote) = (0, 0);
     for (i, _) in text.match_indices("<!ENTITY") {
-        let rest = &text[i..];
-        let Some(value) = rest.find(['"', '\'']).and_then(|q| rest[q + 1..].split(rest.as_bytes()[q] as char).next()) else { continue };
+        // ті самі лапки вже перевірено: шукати їх щоразу до кінця файла — це години на кілька мегабайтів
+        if i < quote {
+            continue;
+        }
+        let Some(q) = text[i..].find(['"', '\'']).map(|q| i + q) else { break };
+        quote = q;
+        let value = text[q + 1..].split(text.as_bytes()[q] as char).next().unwrap_or("");
         if refs(value) > 0 {
-            return Err("Файл містить вкладені сутності XML: так роблять шкідливі файли, тому його не відкрито.".into());
+            return Err(tr("Файл містить вкладені сутності XML: так роблять шкідливі файли, тому його не відкрито.").into());
         }
         longest = longest.max(value.len());
     }
     if longest > 0 && refs(text).saturating_mul(longest) > MAX_ENTITIES {
-        return Err("Сутності XML роздувають файл до завеликого розміру, тому його не відкрито.".into());
+        return Err(tr("Сутності XML роздувають файл до завеликого розміру, тому його не відкрито.").into());
     }
     // елемент із власним простором назв копіює всі батьківські: разом це росте квадратично
-    let spaces: HashSet<&str> = text.match_indices("xmlns:").map(|(i, _)| text[i..].split('=').next().unwrap_or("")).collect();
+    let spaces: HashSet<&str> = text.split("xmlns:").skip(1).map(|s| s.split('=').next().unwrap_or("")).collect();
     if spaces.len().saturating_mul(text.matches("xmlns").count()) > MAX_ENTITIES / 2 {
-        return Err("Файл містить забагато просторів назв XML, тому його не відкрито.".into());
+        return Err(tr("Файл містить забагато просторів назв XML, тому його не відкрито.").into());
+    }
+    if text.split('<').any(|tag| attributes(tag) > MAX_ATTRIBUTES) {
+        return Err(tr("Файл містить елемент із тисячами властивостей: так роблять шкідливі файли, тому його не відкрито.").into());
     }
     Ok(())
+}
+
+/// Скільки властивостей у тегу, що починається з цього місця. «>» і «=» у лапках — частина значення,
+/// а не кінець тега чи нова властивість: інакше `x=">"` ховав би решту від підрахунку.
+fn attributes(tag: &str) -> usize {
+    // коментарі й CDATA починаються з «<!»: там знаків «=» буває скільки завгодно
+    if tag.starts_with('!') {
+        return 0;
+    }
+    let (mut quote, mut count) = (None, 0);
+    for c in tag.chars() {
+        match (quote, c) {
+            (Some(q), _) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '=') => count += 1,
+            (None, '>') => break,
+            (None, _) => {}
+        }
+    }
+    count
 }
 
 fn strip_comments(css: &str) -> String {
@@ -288,7 +320,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             max_text: len.saturating_mul(8).saturating_add(MAX_REUSED_TEXT),
         };
         if unknown > 0 {
-            r.tally.insert((Level::Note, "Складні правила CSS не враховано: кольори й видимість можуть відрізнятися".into(), String::new()), unknown);
+            r.tally.insert((Level::Note, tr("Складні правила CSS не враховано: кольори й видимість можуть відрізнятися").into(), String::new()), unknown);
         }
         r
     }
@@ -296,7 +328,7 @@ impl<'a, 'i> Reader<'a, 'i> {
     fn run(mut self, root: Node<'a, 'i>, illustrator: bool) -> Import {
         let vb = root.attribute("viewBox").map(|v| v.parse::<ViewBox>().ok());
         if vb == Some(None) {
-            self.note("Зіпсований viewBox: масштаб невідомий");
+            self.note(tr("Зіпсований viewBox: масштаб невідомий"));
         }
         let side = |name: &str| root.attribute(name).and_then(|v| v.trim().parse::<Length>().ok()).filter(|l| l.number > 0.0);
         let (w, h) = (side("width"), side("height"));
@@ -317,11 +349,11 @@ impl<'a, 'i> Reader<'a, 'i> {
             _ => (Affine::IDENTITY, hp.unwrap_or(0.0), None),
         };
         if units.is_none() && (wp.is_some() || hp.is_some()) {
-            self.note("Розмір аркуша вказано без одиниць. За правилами SVG це пікселі (1/96 дюйма, 0,2646 мм), але програми часто мають на увазі інше");
+            self.note(tr("Розмір аркуша вказано без одиниць. За правилами SVG це пікселі (1/96 дюйма, 0,2646 мм), але програми часто мають на увазі інше"));
         }
         let px = |l: Option<Length>| l.is_some_and(|l| l.unit == LengthUnit::Px);
         if illustrator && (px(w) || px(h)) {
-            self.note("Файл з Adobe Illustrator: там піксель — 1/72 дюйма, а не 1/96, тож справжній розмір може бути в 1,333 раза більший");
+            self.note(tr("Файл з Adobe Illustrator: там піксель — 1/72 дюйма, а не 1/96, тож справжній розмір може бути в 1,333 раза більший"));
         }
         let view = match vb {
             Some(Some(b)) => (b.w, b.h),
@@ -357,7 +389,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         let layer = layer.map_or(String::new(), |l| self.doc.layers[l].name.clone());
         let mut key = (level, text.into(), layer);
         if self.tally.len() >= MAX_ITEMS && !self.tally.contains_key(&key) {
-            key = (level, OTHER.into(), String::new());
+            key = (level, tr(OTHER).into(), String::new());
         }
         *self.tally.entry(key).or_default() += 1;
     }
@@ -405,11 +437,11 @@ impl<'a, 'i> Reader<'a, 'i> {
         self.elements += 1;
         self.text += n.attributes().map(|a| 16 + a.value().len()).sum::<usize>();
         if self.full() {
-            self.add(Level::Skipped, TOO_BIG, None);
+            self.add(Level::Skipped, tr(TOO_BIG), None);
             return None;
         }
         if up.depth >= MAX_DEPTH {
-            self.skip(format!("Групи вкладено глибше ніж на {MAX_DEPTH} рівнів"), up);
+            self.skip(tf!("Групи вкладено глибше ніж на {} рівнів", MAX_DEPTH), up);
             return None;
         }
         let (mut c, s) = (*up, self.style(n));
@@ -443,11 +475,11 @@ impl<'a, 'i> Reader<'a, 'i> {
                 ("transform", "Перетворення, записане в CSS, не враховано: фігура може стояти не на місці"),
             ] {
                 if set(p) {
-                    self.add(Level::Changed, text, c.layer);
+                    self.add(Level::Changed, tr(text), c.layer);
                 }
             }
             if ["marker", "marker-start", "marker-mid", "marker-end"].into_iter().any(set) {
-                self.add(Level::Changed, "Стрілки й позначки (marker) не перенесено", c.layer);
+                self.add(Level::Changed, tr("Стрілки й позначки (marker) не перенесено"), c.layer);
             }
         }
         Some(c)
@@ -464,7 +496,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         if let Some(&l) = self.groups.get(&n.id()) {
             return l;
         }
-        let base = n.attribute((INKSCAPE, "label")).or(n.attribute("id")).unwrap_or("Шар").to_owned();
+        let base = n.attribute((INKSCAPE, "label")).or(n.attribute("id")).unwrap_or(tr("Шар")).to_owned();
         let mut name = base.clone();
         while self.names.contains_key(&name) {
             let k = self.repeats.entry(base.clone()).or_insert(1);
@@ -474,7 +506,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         let l = self.named(name);
         self.doc.layers[l].visible = shown && c.layer.is_none_or(|p| self.doc.layers[p].visible);
         if !self.doc.layers[l].visible {
-            self.add(Level::Note, "Шар приховано у файлі: він прочитаний, але не показаний", Some(l));
+            self.add(Level::Note, tr("Шар приховано у файлі: він прочитаний, але не показаний"), Some(l));
         }
         if let Ink::Rgb(rgb) = c.stroke {
             self.doc.layers[l].color = rgb;
@@ -493,7 +525,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             // коментарі й описи фігур не дають, але повторене use обходить їх щоразу
             self.text += 1;
             if self.full() {
-                return self.add(Level::Skipped, TOO_BIG, None);
+                return self.add(Level::Skipped, tr(TOO_BIG), None);
             }
             if !k.is_element() {
                 continue;
@@ -518,8 +550,8 @@ impl<'a, 'i> Reader<'a, 'i> {
         match tag {
             "defs" | "symbol" | "clipPath" | "mask" | "marker" | "pattern" | "linearGradient" | "radialGradient" | "meshgradient" | "hatch" | "solidcolor" | "filter" | "style"
             | "metadata" | "title" | "desc" | "view" | "cursor" | "font" | "font-face" | "color-profile" => return,
-            "script" => return self.note("Скрипти у файлі не виконуються"),
-            "animate" | "animateTransform" | "animateMotion" | "animateColor" | "set" => return self.note("Анімацію не враховано"),
+            "script" => return self.note(tr("Скрипти у файлі не виконуються")),
+            "animate" | "animateTransform" | "animateMotion" | "animateColor" | "set" => return self.note(tr("Анімацію не враховано")),
             _ => {}
         }
         let Some(c) = self.open(n, up) else { return };
@@ -528,10 +560,10 @@ impl<'a, 'i> Reader<'a, 'i> {
             "svg" => self.viewport(n, c, (None, None)),
             "use" => self.reuse(n, c),
             "path" | "line" | "rect" | "circle" | "ellipse" | "polyline" | "polygon" => self.leaf(n, tag, &c),
-            "text" | "tspan" | "flowRoot" => self.skip("Текст (text): щоб перенести, перетворіть його на криві", &c),
-            "image" => self.skip("Зображення (image)", &c),
-            "foreignObject" | "video" | "audio" | "canvas" | "iframe" => self.skip(format!("Вбудований вміст ({tag})"), &c),
-            _ => self.skip(format!("Невідомий елемент ({})", tag.chars().take(30).collect::<String>()), &c),
+            "text" | "tspan" | "flowRoot" => self.skip(tr("Текст (text): щоб перенести, перетворіть його на криві"), &c),
+            "image" => self.skip(tr("Зображення (image)"), &c),
+            "foreignObject" | "video" | "audio" | "canvas" | "iframe" => self.skip(tf!("Вбудований вміст ({})", tag), &c),
+            _ => self.skip(tf!("Невідомий елемент ({})", tag.chars().take(30).collect::<String>()), &c),
         }
     }
 
@@ -556,20 +588,20 @@ impl<'a, 'i> Reader<'a, 'i> {
 
     fn reuse(&mut self, n: Node<'a, 'i>, mut c: Ctx) {
         let Some(href) = n.attribute("href").or(n.attribute((XLINK, "href"))).map(str::trim) else {
-            return self.skip("Копія (use) без посилання на оригінал", &c);
+            return self.skip(tr("Копія (use) без посилання на оригінал"), &c);
         };
         let Some(id) = href.strip_prefix('#') else {
-            return self.skip("Копія (use) з іншого файла: зовнішні файли не відкриваємо", &c);
+            return self.skip(tr("Копія (use) з іншого файла: зовнішні файли не відкриваємо"), &c);
         };
         let Some(&target) = self.ids.get(id) else {
-            return self.skip("Копія (use) фігури, якої немає у файлі", &c);
+            return self.skip(tr("Копія (use) фігури, якої немає у файлі"), &c);
         };
         // чи лежить копія у власному оригіналі: за місцем у файлі, бо предків можуть бути сотні тисяч
         if self.stack.contains(&target.id()) || target.range().contains(&n.range().start) {
-            return self.skip("Копія (use), що містить сама себе", &c);
+            return self.skip(tr("Копія (use), що містить сама себе"), &c);
         }
         let (Some(x), Some(y)) = (length(n, "x", c.view.0, 0.0), length(n, "y", c.view.1, 0.0)) else {
-            return self.skip("Копія (use): зіпсовані розміри", &c);
+            return self.skip(tr("Копія (use): зіпсовані розміри"), &c);
         };
         c.m = c.m * Affine::translate(pt(x, y));
         self.stack.push(target.id());
@@ -587,26 +619,26 @@ impl<'a, 'i> Reader<'a, 'i> {
 
     fn leaf(&mut self, n: Node<'a, 'i>, tag: &str, c: &Ctx) {
         if let Some(why) = c.hidden {
-            return self.skip(why, c);
+            return self.skip(tr(why), c);
         }
         if !c.visible {
-            return self.skip("Прихований об'єкт (visibility)", c);
+            return self.skip(tr("Прихований об'єкт (visibility)"), c);
         }
         let color = match (c.stroke, c.fill) {
             (Ink::Rgb(v) | Ink::Pattern(v), _) | (Ink::None, Ink::Rgb(v) | Ink::Pattern(v)) => v,
-            (Ink::None, Ink::None) => return self.skip("Невидима фігура: немає ні обведення, ні заливки", c),
+            (Ink::None, Ink::None) => return self.skip(tr("Невидима фігура: немає ні обведення, ні заливки"), c),
         };
         let k = c.m.det().abs().sqrt();
         if !(k.is_finite() && k > 1e-12) {
-            return self.skip("Фігуру стиснуто перетворенням у лінію або точку", c);
+            return self.skip(tr("Фігуру стиснуто перетворенням у лінію або точку"), c);
         }
         let (local, flaw) = match geometry(n, tag, c.view, SAME / k) {
             Ok(v) => v,
-            Err(why) => return self.skip(format!("{why} ({tag})"), c),
+            Err(why) => return self.skip(format!("{} ({tag})", tr(why)), c),
         };
         let shapes: Vec<Shape> = local.iter().filter(|s| s.is_finite()).flat_map(|s| s.transform(&c.m)).map(round_ellipse).collect();
         if shapes.is_empty() || !local.iter().all(Shape::is_finite) || !shapes.iter().all(Shape::is_finite) {
-            return self.skip(format!("Зіпсовані координати ({tag})"), c);
+            return self.skip(tf!("Зіпсовані координати ({})", tag), c);
         }
         let layer = c.layer.unwrap_or_else(|| {
             let name = hex(color);
@@ -615,7 +647,7 @@ impl<'a, 'i> Reader<'a, 'i> {
         if self.painted.insert(layer) {
             self.doc.layers[layer].color = color;
         } else if self.doc.layers[layer].color != color {
-            self.add(Level::Note, "Власний колір об'єктів не збережено: показано колір шару", Some(layer));
+            self.add(Level::Note, tr("Власний колір об'єктів не збережено: показано колір шару"), Some(layer));
         }
         for (yes, level, text) in [
             (flaw.is_some(), Level::Changed, flaw.unwrap_or_default()),
@@ -626,7 +658,7 @@ impl<'a, 'i> Reader<'a, 'i> {
             (c.wide && c.stroke != Ink::None, Level::Note, "Товщину ліній не враховано: взято середину лінії"),
         ] {
             if yes {
-                self.add(level, text, Some(layer));
+                self.add(level, tr(text), Some(layer));
             }
         }
         self.seen += 1;
@@ -1059,9 +1091,9 @@ pub fn write_svg(doc: &Document) -> Result<Vec<u8>, String> {
 pub fn write_svg_report(doc: &Document) -> Result<(Vec<u8>, Report), String> {
     let mut groups = vec![String::new(); doc.layers.len()];
     for (i, o) in doc.objects.iter().enumerate() {
-        let layer = doc.layers.get(o.layer).ok_or_else(|| format!("Об'єкт {} належить до шару, якого немає в документі.", i + 1))?;
+        let layer = doc.layers.get(o.layer).ok_or_else(|| tf!("Об'єкт {} належить до шару, якого немає в документі.", i + 1))?;
         if !o.shape.is_finite() {
-            return Err(format!("Об'єкт {} на шарі «{}»: зіпсовані координати або розміри, зберегти його неможливо.", i + 1, layer.name));
+            return Err(tf!("Об'єкт {} на шарі «{}»: зіпсовані координати або розміри, зберегти його неможливо.", i + 1, layer.name));
         }
     }
     let b = doc.bounds().unwrap_or(Bounds { min: pt(0.0, 0.0), max: pt(0.0, 0.0) });
@@ -1077,11 +1109,11 @@ pub fn write_svg_report(doc: &Document) -> Result<(Vec<u8>, Report), String> {
         report.seen += 1;
         match pen.shape(&mut groups[o.layer], &o.shape) {
             Ok(None) => {}
-            Ok(Some(why)) if report.items.len() < MAX_ITEMS => report.add(Level::Changed, why, layer),
-            Ok(Some(why)) => report.add(Level::Changed, why, ""),
+            Ok(Some(why)) if report.items.len() < MAX_ITEMS => report.add(Level::Changed, tr(why), layer),
+            Ok(Some(why)) => report.add(Level::Changed, tr(why), ""),
             Err(why) => {
                 report.skipped += 1;
-                report.add(Level::Skipped, why, if report.items.len() < MAX_ITEMS { layer } else { "" });
+                report.add(Level::Skipped, tr(why), if report.items.len() < MAX_ITEMS { layer } else { "" });
                 continue;
             }
         }
@@ -1093,9 +1125,9 @@ pub fn write_svg_report(doc: &Document) -> Result<(Vec<u8>, Report), String> {
         if color == [255; 3] {
             color = [0; 3];
             if report.items.len() < MAX_ITEMS {
-                report.add(Level::Note, "Білий колір шару записано чорним: на білому аркуші білих ліній не видно", &l.name);
+                report.add(Level::Note, tr("Білий колір шару записано чорним: на білому аркуші білих ліній не видно"), &l.name);
             } else {
-                report.add(Level::Note, OTHER, "");
+                report.add(Level::Note, tr(OTHER), "");
             }
         }
         let style = if l.visible { "" } else { r#" style="display:none""# };
@@ -1114,7 +1146,7 @@ pub fn write_svg_report(doc: &Document) -> Result<(Vec<u8>, Report), String> {
         out.push_str("<!-- Rizak:\n");
         for i in &report.items {
             // подвійний дефіс у коментарі XML заборонено
-            let _ = writeln!(out, "{}", escape(&format!("{} (шар «{}», {} шт.)", i.text, i.layer, i.count)).replace('-', "\u{2011}"));
+            let _ = writeln!(out, "{}", escape(&tf!("{} (шар «{}», {} шт.)", i.text, i.layer, i.count)).replace('-', "\u{2011}"));
         }
         out.push_str("-->\n");
     }

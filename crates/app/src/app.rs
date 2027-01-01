@@ -1,7 +1,9 @@
 //! Стан програми: команди, фонова робота, розкладка вікна.
+use crate::autosave::Autosave;
 use crate::canvas::Canvas;
 use crate::commands::Clip;
 use crate::cutting::Cutting;
+use crate::help::Help;
 use crate::jobs::Jobs;
 use crate::machine::Machines;
 use crate::export::RdKey;
@@ -12,13 +14,15 @@ use crate::opened::{Opened, same_file};
 use crate::pages::{self, Pages};
 use crate::preview::Preview;
 use crate::props::Props;
+use crate::recent::Recent;
+use crate::settings::Store;
 use crate::tabs::Tab;
 use crate::text::file_name;
 use crate::textbox::TextBox;
 use crate::theme;
 use crate::tools::{NodeAct, TOOLS, Tool};
 use eframe::egui::{self, Frame, Key, Modifiers, RichText, vec2};
-use rizak_core::{Document, Order, Parts, Problem, Pt, Repaired, by_turn, check, repair, split_parts};
+use rizak_core::{Document, Order, Parts, Problem, Pt, Repaired, by_turn, check, repair, split_parts, tf, tr};
 use rizak_formats::{Format, Import, Units, Written, save_atomic};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -58,11 +62,15 @@ pub enum Cmd {
     Node(NodeAct),
     /// Місце вибраного в порядку різання.
     Order(Order),
+    Help,
+    Fullscreen,
 }
 
 const SHIFT_CTRL: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
 /// consume_key не зважає на зайвий Shift, тому сполучення з ним — першими.
-const KEYS: [(Modifiers, Key, Cmd); 30] = [
+pub const KEYS: [(Modifiers, Key, Cmd); 32] = [
+    (Modifiers::NONE, Key::F1, Cmd::Help),
+    (Modifiers::NONE, Key::F11, Cmd::Fullscreen),
     (SHIFT_CTRL, Key::G, Cmd::Ungroup),
     (Modifiers::COMMAND, Key::G, Cmd::Group),
     (Modifiers::COMMAND, Key::U, Cmd::Ungroup),
@@ -106,7 +114,7 @@ fn shortcut(ctx: &egui::Context, typing: bool) -> Option<Cmd> {
             egui::Event::Paste(_) => Some(Cmd::Paste),
             _ => None,
         });
-        let key = KEYS.iter().filter(|k| !typing || matches!(k.2, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs)).find(|k| i.consume_key(k.0, k.1)).map(|k| k.2);
+        let key = KEYS.iter().filter(|k| !typing || matches!(k.2, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::Help | Cmd::Fullscreen)).find(|k| i.consume_key(k.0, k.1)).map(|k| k.2);
         let letters = !typing && !i.modifiers.any();
         clip.or(key).or_else(|| TOOLS.iter().find(|t| letters && i.consume_key(Modifiers::NONE, t.key)).map(|t| Cmd::Tool(t.tool)))
     })
@@ -222,14 +230,19 @@ pub struct App {
     pub rd_key: RdKey,
     pub textbox: TextBox,
     pub jobs: Jobs,
+    pub autosave: Autosave,
+    pub recent: Recent,
+    pub help: Help,
+    /// Мова, яку вибрала людина; None — мова системи, і у файл налаштувань вона не йде.
+    pub language: Option<rizak_core::Lang>,
     /// Висота вмісту панелі властивостей у попередньому кадрі.
     pub picked_height: f32,
-    /// Куди писати налаштування; None — нікуди (у тестах).
-    pub settings: Option<PathBuf>,
+    /// Файл налаштувань; без шляху (у тестах) нічого не читає й не пише.
+    pub settings: Store,
     /// Чи було активне поле вводу в попередньому кадрі.
     typing: bool,
     running: Vec<(Slot, String)>,
-    events: (Sender<(Slot, Event)>, Receiver<(Slot, Event)>),
+    events: Events,
     next: Option<Next>,
     writing: bool,
     may_close: bool,
@@ -238,10 +251,13 @@ pub struct App {
     script: Option<crate::script::Script>,
 }
 
+/// Звістки від фонової роботи: хто їх шле і хто читає.
+type Events = (Sender<(Slot, Event)>, Receiver<(Slot, Event)>);
+
 fn load(path: &Path) -> Result<Vec<u8>, String> {
-    let fail = |e: std::io::Error| format!("Не вдалося відкрити «{}»: {e}", file_name(path));
+    let fail = |e: std::io::Error| tf!("Не вдалося відкрити «{}»: {}", file_name(path), e);
     if std::fs::metadata(path).map_err(fail)?.len() > MAX_FILE {
-        return Err("Файл більший за 1 ГБ.".into());
+        return Err(tr("Файл більший за 1 ГБ.").into());
     }
     std::fs::read(path).map_err(fail)
 }
@@ -273,8 +289,12 @@ impl App {
             rd_key: RdKey::default(),
             textbox: TextBox::default(),
             jobs: Jobs::default(),
+            autosave: Autosave::default(),
+            recent: Recent::default(),
+            help: Help::default(),
+            language: None,
             picked_height: 250.0,
-            settings: None,
+            settings: Store::open(None).0,
             typing: false,
             running: vec![],
             events: channel(),
@@ -292,9 +312,11 @@ impl App {
     }
 
     pub fn background(&mut self, ctx: &egui::Context, slot: Slot, what: impl Into<String>, job: impl FnOnce() -> Event + Send + 'static) {
-        let (tx, ctx) = (self.events.0.clone(), ctx.clone());
+        let (tx, ctx, lang) = (self.events.0.clone(), ctx.clone(), rizak_core::lang());
         self.running.push((slot, what.into()));
         std::thread::spawn(move || {
+            // повідомлення з фону — тією ж мовою, що й вікно
+            rizak_core::set_lang(lang);
             // збій у фоні має стати повідомленням, а не вічним «зачекайте»
             let _ = tx.send((slot, catch_unwind(AssertUnwindSafe(job)).unwrap_or(Event::Crashed)));
             ctx.request_repaint();
@@ -313,6 +335,8 @@ impl App {
             || self.error.is_some()
             || self.machines.open()
             || self.materials.open()
+            || self.help.is_open()
+            || self.autosave.asking()
             || self.preview.recording.is_some()
             || self.pages.is_some()
             || self.textbox.open()
@@ -320,7 +344,7 @@ impl App {
 
     /// ask — перепитати одиниці, навіть якщо у файлі вони вказані.
     fn load(&mut self, ctx: &egui::Context, path: PathBuf, ask: bool) {
-        self.background(ctx, Slot::File, format!("Читаю «{}»…", file_name(&path)), move || {
+        self.background(ctx, Slot::File, tf!("Читаю «{}»…", file_name(&path)), move || {
             let bytes = load(&path);
             pages::read(path, ask, bytes)
         });
@@ -349,7 +373,7 @@ impl App {
     }
     pub fn save_then(&mut self, ctx: &egui::Context, next: Next) {
         if self.runs(Slot::File) {
-            self.error = Some("Спершу закрийте вікно вибору файла.".into());
+            self.error = Some(tr("Спершу закрийте вікно вибору файла.").into());
             return;
         }
         self.next = Some(next);
@@ -359,16 +383,16 @@ impl App {
     pub fn choose_target(&mut self, ctx: &egui::Context) {
         let Some(o) = &self.opened else { return };
         let to = o.suggested();
-        let mut dialog = rfd::AsyncFileDialog::new().set_title("Зберегти креслення").set_file_name(file_name(&to));
+        let mut dialog = rfd::AsyncFileDialog::new().set_title(tr("Зберегти креслення")).set_file_name(file_name(&to));
         // свій формат — першим; справжній вибір — розширення, яке впише людина
-        for f in [o.format].into_iter().chain(Format::WRITE.into_iter().filter(|f| *f != o.format)) {
+        for f in [o.format].into_iter().chain(Format::WRITE.into_iter().filter(|f| *f != o.format)).filter(|_| save_kinds()) {
             dialog = dialog.add_filter(f.name(), &endings(f.extensions()));
         }
         if let Some(dir) = to.parent().and_then(|d| std::path::absolute(d).ok()) {
             dialog = dialog.set_directory(dir);
         }
         let dialog = dialog.save_file();
-        self.background(ctx, Slot::File, "Вибір файла…", move || Event::SaveTo(pollster::block_on(dialog).map(|f| f.path().to_owned())));
+        self.background(ctx, Slot::File, tr("Вибір файла…"), move || Event::SaveTo(pollster::block_on(dialog).map(|f| f.path().to_owned())));
     }
     pub fn write(&mut self, ctx: &egui::Context, path: PathBuf) {
         let Some(o) = &self.opened else { return };
@@ -377,12 +401,12 @@ impl App {
         let file = by_turn(&file, &(0..file.objects.len()).collect::<Vec<_>>(), &self.jobs.turns(&file)).doc;
         let (doc, format) = (o.doc().clone(), Format::for_writing(&path).unwrap_or(o.format));
         self.writing = true;
-        self.background(ctx, Slot::File, format!("Готую «{}»…", file_name(&path)), move || Event::Written { result: format.write(&file), path, doc });
+        self.background(ctx, Slot::File, tf!("Готую «{}»…", file_name(&path)), move || Event::Written { result: format.write(&file), path, doc });
     }
     /// Готовий файл — на диск.
     pub fn store(&mut self, ctx: &egui::Context, r: Ready) {
         self.writing = true;
-        self.background(ctx, Slot::File, format!("Зберігаю «{}»…", file_name(&r.path)), move || {
+        self.background(ctx, Slot::File, tf!("Зберігаю «{}»…", file_name(&r.path)), move || {
             let result = save_atomic(&r.path, &r.written.bytes);
             Event::Saved { path: r.path, doc: r.doc, notes: r.written.notes, result }
         });
@@ -391,6 +415,17 @@ impl App {
     pub fn stay(&mut self) {
         self.next = None;
     }
+    /// Файл пишеться у фоні: вікно не закриється, поки запис не скінчиться.
+    pub fn hold(&mut self) {
+        self.writing = true;
+    }
+    /// Запис скінчився. Якщо вікно тим часом закривали — закриваємо тепер; після невдачі лишаємось.
+    pub fn release(&mut self, ctx: &egui::Context, done: bool) {
+        self.writing = false;
+        if let Some(next) = self.next.take().filter(|_| done) {
+            self.leave(ctx, next);
+        }
+    }
 
     pub fn run(&mut self, ctx: &egui::Context, cmd: Cmd) {
         let busy = self.runs(Slot::File);
@@ -398,12 +433,12 @@ impl App {
             (Cmd::Open, _) if !busy => {
                 // діалог створюємо в головному потоці (вимога macOS), а чекаємо у фоні
                 let all: Vec<&str> = Format::ALL.iter().flat_map(|f| f.extensions()).copied().collect();
-                let mut dialog = rfd::AsyncFileDialog::new().set_title("Відкрити креслення").add_filter(format!("Усі креслення ({})", all.join(", ")), &endings(&all));
+                let mut dialog = rfd::AsyncFileDialog::new().set_title(tr("Відкрити креслення")).add_filter(tf!("Усі креслення ({})", all.join(", ")), &endings(&all));
                 for f in Format::ALL {
                     dialog = dialog.add_filter(f.name(), &endings(f.extensions()));
                 }
                 let dialog = dialog.pick_file();
-                self.background(ctx, Slot::File, "Вибір файла…", move || Event::Picked(pollster::block_on(dialog).map(|f| f.path().to_owned())));
+                self.background(ctx, Slot::File, tr("Вибір файла…"), move || Event::Picked(pollster::block_on(dialog).map(|f| f.path().to_owned())));
             }
             (Cmd::New, _) if !busy => self.leave(ctx, Next::New),
             (Cmd::Tool(t), _) => {
@@ -429,6 +464,8 @@ impl App {
                 o.redo();
             }
             (Cmd::Snaps, _) => self.canvas.set.snaps = !self.canvas.set.snaps,
+            (Cmd::Help, _) => self.help.open(crate::help::Page::Keys),
+            (Cmd::Fullscreen, _) => crate::window::toggle_fullscreen(ctx),
             (Cmd::All, Some(o)) => o.select_all(),
             (Cmd::Fit, Some(o)) => o.view = None,
             (Cmd::Preview, Some(_)) => self.toggle_preview(),
@@ -443,7 +480,7 @@ impl App {
             }
             (Cmd::Repair, Some(o)) if !self.running.iter().any(|r| r.0 == Slot::Repair) => {
                 let (doc, problems) = (o.doc().clone(), o.chosen());
-                self.background(ctx, Slot::Repair, "Готую виправлення…", move || Event::Repaired(Fix { repaired: repair(&doc, &problems), doc }));
+                self.background(ctx, Slot::Repair, tr("Готую виправлення…"), move || Event::Repaired(Fix { repaired: repair(&doc, &problems), doc }));
             }
             (Cmd::Node(act), Some(o)) if self.tool == Tool::Node => {
                 self.canvas.nodes.sync(o);
@@ -489,7 +526,7 @@ impl App {
                 }
                 if Format::for_writing(&path).is_none() {
                     self.stay();
-                    self.error = Some(format!("У файл «{}» Rizak не записує. Змініть розширення на .dxf, .svg або .plt.", file_name(&path)));
+                    self.error = Some(tf!("У файл «{}» Rizak не записує. Змініть розширення на .dxf, .svg або .plt.", file_name(&path)));
                     return;
                 }
                 let ours = o.saved_to.as_ref().is_some_and(|s| same_file(s, &path));
@@ -503,7 +540,7 @@ impl App {
             Event::Written { path, result: Err(e), .. } => {
                 self.writing = false;
                 self.stay();
-                self.error = Some(format!("Не вдалося зберегти «{}»: {e}", file_name(&path)));
+                self.error = Some(tf!("Не вдалося зберегти «{}»: {}", file_name(&path), e));
             }
             Event::Written { path, doc, result: Ok(written) } => {
                 self.writing = false;
@@ -521,6 +558,9 @@ impl App {
             }
             Event::Saved { path, doc, notes, result } => {
                 self.writing = false;
+                if result.is_ok() {
+                    self.remember_file(&path);
+                }
                 match (result, &mut self.opened) {
                     (Ok(()), Some(o)) => {
                         o.saved = doc;
@@ -533,7 +573,7 @@ impl App {
                     }
                     (Err(e), _) => {
                         self.stay();
-                        self.error = Some(format!("Не вдалося зберегти «{}»: {e}", file_name(&path)));
+                        self.error = Some(tf!("Не вдалося зберегти «{}»: {}", file_name(&path), e));
                     }
                     _ => {}
                 }
@@ -557,7 +597,7 @@ impl App {
                     o.want_check &= slot != Slot::Check;
                     o.want_split &= slot != Slot::Parts;
                 }
-                self.error = Some("Сталася внутрішня помилка. Креслення не змінилося.".into());
+                self.error = Some(tr("Сталася внутрішня помилка. Креслення не змінилося.").into());
             }
         }
     }
@@ -565,7 +605,26 @@ impl App {
     pub fn show_doc(&mut self, path: PathBuf, import: Import, units: Units) {
         let (doc, report) = import.into_mm(units);
         self.canvas.cancel();
+        self.remember_file(&path);
         self.opened = Some(Opened::new(Some(path), units, doc, report));
+    }
+
+    /// Відкритий чи збережений файл — перший у списку останніх.
+    fn remember_file(&mut self, path: &Path) {
+        self.recent.push(path);
+        self.save_settings();
+    }
+    /// Файл зі списку останніх. Зі списку прибираємо лише той, якого справді немає у своїй теці:
+    /// файл на вийнятій флешці чи відключеному диску ще повернеться.
+    pub fn open_recent(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if path.exists() {
+            return self.leave(ctx, Next::Load { path, ask: false });
+        }
+        self.error = Some(tf!("Файла «{}» вже немає.", file_name(&path)));
+        if path.parent().is_some_and(Path::is_dir) {
+            self.recent.forget(&path);
+            self.save_settings();
+        }
     }
 
     /// Запускає перевірку й поділ, якщо їх показано, а результат застарів.
@@ -575,10 +634,10 @@ impl App {
         // поки допуск змінюють, не починаємо
         let settled = !ctx.input(|i| i.pointer.any_down());
         if self.tab == Tab::Check && settled && o.needs_check(tol) && !self.runs(Slot::Check) {
-            self.background(ctx, Slot::Check, "Перевіряю…", move || Event::Checked { problems: check(&doc, tol), doc, tol });
+            self.background(ctx, Slot::Check, tr("Перевіряю…"), move || Event::Checked { problems: check(&doc, tol), doc, tol });
         } else if self.tab.info().parts && o.want_split && !o.split_ready() && !self.runs(Slot::Parts) {
             let visible = o.visible.clone();
-            self.background(ctx, Slot::Parts, "Шукаю деталі…", move || Event::Split { parts: split_parts(&doc, &visible), doc, visible });
+            self.background(ctx, Slot::Parts, tr("Шукаю деталі…"), move || Event::Split { parts: split_parts(&doc, &visible), doc, visible });
         }
     }
 
@@ -592,16 +651,31 @@ impl App {
             self.next = Some(Next::Close); // закриємося, щойно допишемо файл
         } else {
             self.ask = Some(Ask::Unsaved(Next::Close));
+            // згорнуте вікно запиту не покаже
+            if ctx.input(|i| i.viewport().minimized) == Some(true) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
         }
+    }
+
+    /// Те, що має йти й у згорнутому вікні: eframe тоді кличе лише `logic`, без `ui`,
+    /// і без цього закрив би вікно з незбереженим чи посеред запису файла.
+    pub fn tick(&mut self, ctx: &egui::Context) {
+        while let Ok((slot, e)) = self.events.1.try_recv() {
+            self.running.retain(|r| r.0 != slot);
+            self.event(ctx, slot, e);
+        }
+        self.closing(ctx);
+        self.keep_copy(ctx);
     }
 
     pub fn frame(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        while let Ok((slot, e)) = self.events.1.try_recv() {
-            self.running.retain(|r| r.0 != slot);
-            self.event(&ctx, slot, e);
+        self.tick(&ctx);
+        if !self.dialog_open() {
+            self.offer_recovery();
         }
-        self.closing(&ctx);
         let calm = !self.dialog_open();
         if let Some(path) = ctx.input(|i| i.raw.dropped_files.first().map(|f| f.path().to_owned())).filter(|_| calm && !self.runs(Slot::File)) {
             self.leave(&ctx, Next::Load { path, ask: false });
@@ -620,7 +694,8 @@ impl App {
 
         let p = theme::of(ui);
         let bar = Frame::new().fill(p.panel).inner_margin(egui::Margin::symmetric(8, 6));
-        egui::Panel::top("toolbar").frame(bar).show(ui, |ui| cmd = self.toolbar(ui).or(cmd));
+        let top = egui::Panel::top("toolbar").frame(bar).show(ui, |ui| cmd = self.toolbar(ui).or(cmd));
+        crate::window::remember_bar(&ctx, top.response.rect);
         egui::Panel::bottom("status").frame(bar.inner_margin(egui::Margin::symmetric(12, 5))).show(ui, |ui| self.status(ui));
         if watching {
             egui::Panel::bottom("preview").frame(bar.inner_margin(egui::Margin::symmetric(12, 6))).show(ui, |ui| self.preview_bar(ui));
@@ -632,7 +707,7 @@ impl App {
             egui::Panel::right("side").frame(bar.inner_margin(0)).default_size(330.0).size_range(270.0..=520.0).show(ui, |ui| cmd = self.side(ui).or(cmd));
         }
         // у перегляді креслення не правлять: невидима зміна пішла б у різ
-        if let Some(c) = cmd.filter(|c| !watching || matches!(c, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::Fit | Cmd::Preview | Cmd::Escape)) {
+        if let Some(c) = cmd.filter(|c| !watching || matches!(c, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::Fit | Cmd::Preview | Cmd::Escape | Cmd::Help | Cmd::Fullscreen)) {
             self.run(&ctx, c);
         }
         self.refresh_route(&ctx);
@@ -665,26 +740,33 @@ impl App {
                         ui.spinner();
                         ui.label(w);
                     } else {
-                        if self.primary(ui, "Відкрити файл…", true) {
+                        if self.primary(ui, tr("Відкрити файл…"), true) {
                             self.run(&ctx, Cmd::Open);
                         }
                         ui.add_space(4.0);
-                        if ui.button("Нове креслення").clicked() {
+                        if ui.button(tr("Нове креслення")).clicked() {
                             self.run(&ctx, Cmd::New);
                         }
-                        ui.add_space(4.0);
-                        ui.label(RichText::new("або перетягніть файл сюди").color(p.weak));
+                        if takes_drops() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new(tr("або перетягніть файл сюди")).color(p.weak));
+                        }
+                        ui.add_space(8.0);
+                        if let Some(path) = self.recent_list(ui) {
+                            self.open_recent(&ctx, path);
+                        }
                     }
                 });
             }
         });
         if let Some(e) = self.canvas.error() {
-            self.error.get_or_insert(format!("Відеокарта не змогла показати креслення: {e}"));
+            self.error.get_or_insert(tf!("Відеокарта не змогла показати креслення: {}", e));
         }
         if let Some(e) = self.opened.as_mut().and_then(|o| o.failed.take()) {
             self.error = Some(e);
         }
         self.dialogs(&ctx);
+        self.window_edges(&ctx);
         self.typing = ctx.egui_wants_keyboard_input();
         let title = self.opened.as_ref().map_or("Rizak".into(), Opened::title);
         if title != self.title {
@@ -701,9 +783,21 @@ impl App {
     }
 }
 
+/// На Wayland winit не передає перетягнутих файлів, тож там цього й не обіцяємо.
+fn takes_drops() -> bool {
+    let wayland = || ["WAYLAND_DISPLAY", "WAYLAND_SOCKET"].iter().any(|v| std::env::var_os(v).is_some_and(|v| !v.is_empty()));
+    !(cfg!(all(unix, not(target_os = "macos"))) && wayland())
+}
+
 /// Розширення для діалогу файлів: він розрізняє великі й малі літери.
 fn endings(ext: &[&str]) -> Vec<String> {
     ext.iter().flat_map(|e| [e.to_string(), e.to_uppercase()]).collect()
+}
+
+/// Чи давати вікну збереження перелік видів файла. На macOS до 11 — ні: там він потребує системної бібліотеки,
+/// якої ще немає, і програма впала б. Вид файла однаково визначає розширення в назві.
+pub fn save_kinds() -> bool {
+    !cfg!(target_os = "macos") || Path::new("/System/Library/Frameworks/UniformTypeIdentifiers.framework").exists()
 }
 
 /// Зауваження без кількості наприкінці: «…: 5» і «…: 6» — те саме.
@@ -712,6 +806,14 @@ fn gist(note: &str) -> &str {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.end_copy(self.may_close);
+    }
+
+    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         #[cfg(debug_assertions)]
         let start = std::time::Instant::now();
@@ -784,6 +886,103 @@ mod tests {
         w.app.ask = None;
         w.app.event(&w.ctx.clone(), Slot::File, Event::Picked(Some("інший.dxf".into())));
         assert!(matches!(w.app.ask, Some(Ask::Unsaved(Next::Load { .. }))) && !w.app.runs(Slot::File));
+    }
+
+    /// Відкритий файл стає першим у списку останніх і переживає перезапуск; зниклий зі списку прибирається.
+    #[test]
+    fn opened_files_are_remembered() {
+        let dir = std::env::temp_dir().join(format!("rizak-recent-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (settings, file) = (dir.join("settings.txt"), dir.join("рамка.svg"));
+        std::fs::write(&file, r#"<svg xmlns="http://www.w3.org/2000/svg" width="10mm" height="10mm" viewBox="0 0 10 10"><path d="M0 0H10V10Z"/></svg>"#).unwrap();
+        let mut w = Window::new();
+        w.app = App::new(&w.ctx, None).remember(Some(settings.clone()));
+        let ctx = w.ctx.clone();
+        w.app.open_recent(&ctx, file.clone());
+        w.settle();
+        assert_eq!((w.app.error.take(), w.app.recent.files()), (None, std::slice::from_ref(&file)));
+        assert_eq!(App::new(&ctx, None).remember(Some(settings.clone())).recent.files(), std::slice::from_ref(&file));
+        std::fs::remove_file(&file).unwrap();
+        w.app.open_recent(&ctx, file);
+        assert!(w.app.error.take().is_some_and(|e| e.contains("вже немає")) && w.app.recent.files().is_empty());
+        assert!(App::new(&ctx, None).remember(Some(settings)).recent.files().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// F1 відкриває довідку й закриває її; діє й тоді, коли курсор у полі вводу.
+    #[test]
+    fn f1_opens_help() {
+        let mut w = Window::with(opened());
+        w.key(Modifiers::NONE, Key::F1);
+        assert!(w.app.help.is_open() && w.find("Перші кроки").is_some());
+        w.key(Modifiers::NONE, Key::F1);
+        assert!(!w.app.help.is_open());
+        w.press("?");
+        assert!(w.app.help.is_open());
+        w.key(Modifiers::NONE, Key::Escape);
+        assert!(!w.app.help.is_open());
+    }
+
+    /// Файл станка на повільній флешці: вікно чекає на нього, а не обриває запис.
+    #[test]
+    fn window_waits_for_the_machine_file() {
+        let mut w = Window::new();
+        w.opened().create(rizak_core::Shape::rect(rizak_core::pt(10.0, 10.0), rizak_core::pt(60.0, 60.0)).unwrap());
+        w.app.materials = Materials::parse("material=Проба\nown_material=60/20/1/air=on // // Проба\n");
+        w.key(Modifiers::NONE, Key::F5);
+        w.settle();
+        let (route, ctx) = (w.app.drawn().unwrap(), w.ctx.clone());
+        let dir = std::env::temp_dir().join(format!("rizak-wait-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        w.app.record(&ctx, &dir.join("a.rd"), route.clone());
+        assert!(w.app.writing, "поки файл пишеться, вікно не закривається");
+        w.app.next = Some(Next::Close); // так лишає closing(), коли вікно закривають під час запису
+        w.settle();
+        // креслення ще не збережене, тож після запису питаємо про нього
+        assert!(dir.join("a.rd").exists() && !w.app.writing && !w.app.may_close && matches!(w.app.ask.take(), Some(Ask::Unsaved(Next::Close))));
+        // запис не вдався: мовчки не закриваємось
+        w.app.record(&ctx, &dir.join("немає").join("b.rd"), route);
+        w.app.next = Some(Next::Close);
+        w.settle();
+        assert!(w.app.error.take().is_some() && !w.app.writing && w.app.next.is_none() && w.app.ask.is_none() && !w.app.may_close);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Згорнуте вікно: eframe кличе лише `logic`. Закрити його з панелі завдань — не втратити роботу.
+    #[test]
+    fn minimized_window_still_asks_before_closing() {
+        let closing = |w: &mut Window| {
+            let info = egui::ViewportInfo { minimized: Some(true), events: vec![egui::ViewportEvent::Close], ..Default::default() };
+            let input = egui::RawInput { viewports: [(egui::ViewportId::ROOT, info)].into_iter().collect(), ..Default::default() };
+            let out = w.ctx.run_logic(&input, |ctx| eframe::App::logic(&mut w.app, ctx, &mut eframe::Frame::_new_kittest()));
+            out.viewport_commands.get(&egui::ViewportId::ROOT).cloned().unwrap_or_default()
+        };
+        let mut w = Window::new();
+        assert!(closing(&mut w).is_empty() && w.app.ask.is_none(), "порожнє закривається без питань");
+        w.opened().create(rizak_core::Shape::rect(rizak_core::pt(10.0, 10.0), rizak_core::pt(60.0, 60.0)).unwrap());
+        let commands = closing(&mut w);
+        assert!(commands.contains(&egui::ViewportCommand::CancelClose) && commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
+        assert!(matches!(w.app.ask.take(), Some(Ask::Unsaved(Next::Close))));
+        // посеред запису файла станка: чекаємо на нього, а не обриваємо
+        w.app.writing = true;
+        assert!(closing(&mut w).contains(&egui::ViewportCommand::CancelClose) && matches!(w.app.next, Some(Next::Close)));
+    }
+
+    /// Файл на вийнятій флешці лишається у списку останніх; зниклий зі своєї теки — ні.
+    #[test]
+    fn recent_file_on_a_missing_disk_is_kept() {
+        let mut w = Window::new();
+        let dir = std::env::temp_dir().join(format!("rizak-unplugged-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (gone, unplugged) = (dir.join("gone.dxf"), dir.join("немає теки").join("a.dxf"));
+        w.app.recent.push(&gone);
+        w.app.recent.push(&unplugged);
+        let ctx = w.ctx.clone();
+        w.app.open_recent(&ctx, unplugged.clone());
+        assert!(w.app.error.take().is_some() && w.app.recent.files().len() == 2);
+        w.app.open_recent(&ctx, gone);
+        assert!(w.app.error.take().is_some() && w.app.recent.files() == [unplugged]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

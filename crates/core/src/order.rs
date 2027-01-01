@@ -1,7 +1,7 @@
 //! Порядок різання: усе, що всередині деталі, — раніше за її контур, інакше деталь випаде до того,
 //! як у ній виріжуть отвори. Далі — щоразу найближче, щоб верстат менше їздив даремно.
 use crate::edit::picks;
-use crate::{Bounds, Document, Edited, Object, Pt, Shape, pt, split_parts};
+use crate::{Bounds, Document, Edited, Object, Pt, Shape, pt, split_parts, tf, tr};
 
 /// Більше об'єктів не впорядковуємо: пошук найближчого росте квадратично.
 const MAX_OBJECTS: usize = 30_000;
@@ -158,7 +158,7 @@ fn split_fills(doc: &Document, ids: &[usize], fill: &[bool]) -> (Vec<Piece>, Vec
 pub fn cut_order_by(doc: &Document, sel: &[usize], from: Pt, turns: &[u32], fill: &[bool]) -> Result<Edited, String> {
     let mut e = by_turn(doc, sel, turns);
     if e.sel.is_empty() {
-        return Err("Нічого не вибрано".into());
+        return Err(tr("Нічого не вибрано").into());
     }
     let mut pos = from;
     for group in e.sel.chunk_by(|&a, &b| turn(&e.doc, a, turns) == turn(&e.doc, b, turns)).map(<[usize]>::to_vec).collect::<Vec<_>>() {
@@ -186,10 +186,10 @@ pub fn cut_order_by(doc: &Document, sel: &[usize], from: Pt, turns: &[u32], fill
 pub fn cut_order(doc: &Document, sel: &[usize], from: Pt) -> Result<Edited, String> {
     let ids = picks(doc, sel);
     if ids.is_empty() {
-        return Err("Нічого не вибрано".into());
+        return Err(tr("Нічого не вибрано").into());
     }
     if ids.len() > MAX_OBJECTS {
-        return Err(format!("Забагато об'єктів, щоб шукати найкоротший шлях: {}. Виберіть частину креслення — не більше ніж {MAX_OBJECTS}.", ids.len()));
+        return Err(tf!("Забагато об'єктів, щоб шукати найкоротший шлях: {}. Виберіть частину креслення — не більше ніж {}.", ids.len(), MAX_OBJECTS));
     }
     let part = Document { layers: doc.layers.clone(), objects: ids.iter().map(|&i| doc.objects[i].clone()).collect() };
     let parts = split_parts(&part, &vec![true; part.layers.len()]);

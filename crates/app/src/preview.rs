@@ -7,8 +7,9 @@ use crate::props::{anchors, side_name};
 use crate::scene::{Mesh, touches};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Align2, Color32, Key, Layout, Modifiers, Popup, Pos2, Rect, Shape, Slider, Stroke, StrokeKind, WidgetInfo, pos2, vec2};
-use rizak_core::{Anchor, Bounds, Document, LaserMode, LayerJob, Leads, Pt, Task, pt, task};
+use rizak_core::{Anchor, Bounds, Document, LaserMode, LayerJob, Leads, Pt, Task, pt, task, tf, tr};
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 /// Більше холостих ходів пунктиром — уже суцільна пляма, а кадр гальмує.
@@ -63,6 +64,8 @@ pub struct Preview {
     at: Option<f64>,
     /// Шлях, який людина зараз підтверджує для запису у файл станка.
     pub recording: Option<Arc<Route>>,
+    /// Людина позначила, що знає: файл на станку не перевірено. Діє лише на одне вікно запису.
+    pub consent: bool,
     /// Назва щойно записаного файла станка.
     pub saved: Option<String>,
     ready: Option<(Source, Result<Arc<Route>, String>)>,
@@ -70,7 +73,7 @@ pub struct Preview {
 
 impl Default for Preview {
     fn default() -> Preview {
-        Preview { on: false, anchor: FILE_START, at: None, recording: None, saved: None, ready: None }
+        Preview { on: false, anchor: FILE_START, at: None, recording: None, consent: false, saved: None, ready: None }
     }
 }
 
@@ -122,11 +125,11 @@ impl Route {
 fn spell(seconds: f64) -> String {
     let s = seconds.round().max(1.0) as u64;
     match (s / 3600, s / 60 % 60, s % 60) {
-        (0, 0, s) => format!("{s} с"),
-        (0, m, 0) => format!("{m} хв"),
-        (0, m, s) => format!("{m} хв {s} с"),
-        (h, 0, _) => format!("{h} год"),
-        (h, m, _) => format!("{h} год {m} хв"),
+        (0, 0, s) => tf!("{} с", s),
+        (0, m, 0) => tf!("{} хв", m),
+        (0, m, s) => tf!("{} хв {} с", m, s),
+        (h, 0, _) => tf!("{} год", h),
+        (h, m, _) => tf!("{} год {} хв", h, m),
     }
 }
 
@@ -164,10 +167,10 @@ impl App {
         let Some(o) = &self.opened else { return vec![] };
         let jobs = self.layer_jobs();
         let why = |l: usize, color| match self.jobs.of(color) {
-            _ if !o.visible[l] => "сховано",
-            Job::None => "без роботи",
-            Job::Frame => "рамка аркуша",
-            _ => "без виводу",
+            _ if !o.visible[l] => tr("сховано"),
+            Job::None => tr("без роботи"),
+            Job::Frame => tr("рамка аркуша"),
+            _ => tr("без виводу"),
         };
         let layers = o.doc().layers.iter().enumerate().filter(|(l, _)| jobs[*l].is_none() && !o.scene.layers[*l].is_empty());
         layers.map(|(l, layer)| (layer.color, format!("{} — {}", layer.name, why(l, layer.color)), o.scene.layers[l].len())).collect()
@@ -224,7 +227,7 @@ impl App {
             return;
         }
         let Some(s) = self.source() else { return };
-        self.background(ctx, Slot::Route, "Рахую шлях…", move || {
+        self.background(ctx, Slot::Route, tr("Рахую шлях…"), move || {
             let mut doc = (*s.doc).clone();
             doc.layers.iter_mut().zip(&s.visible).for_each(|(l, on)| l.visible = *on);
             let result = task(&doc, &s.layers, s.field, s.anchor).map(|t| Arc::new(Route::new(t)));
@@ -237,23 +240,23 @@ impl App {
 
     /// Чому файл станка ще не записати; None — усе готове.
     pub fn trouble(&self) -> Option<String> {
-        let Some(route) = self.route() else { return Some("Рахую шлях…".into()) };
+        let Some(route) = self.route() else { return Some(tr("Рахую шлях…").into()) };
         if let Err(e) = route {
             return Some(e.clone());
         }
         // без поля нема з чим звірити межі, а голова вдариться в край
         if !self.canvas.set.desk.show {
-            return Some("Увімкніть поле станка".into());
+            return Some(tr("Увімкніть поле станка").into());
         }
         if self.preview.anchor != FILE_START {
-            return Some(format!("Для .rd старт — лише {}", side_name(FILE_START)));
+            return Some(tf!("Для .rd старт — лише {}", side_name(FILE_START)));
         }
         if self.materials.mode(Job::Cut).is_none() {
-            return Some("Виберіть матеріал".into());
+            return Some(tr("Виберіть матеріал").into());
         }
-        let list = |names: Vec<&str>, what: &str| (!names.is_empty()).then(|| format!("{what} не вписано: {}", names.join(", ")));
+        let list = |names: Vec<&str>, what: &str| (!names.is_empty()).then(|| tf!(what, names.join(", ")));
         let air = |j: &LayerJob| j.mode.is_some_and(|m| m.air.is_none());
-        list(self.unset(|j| j.mode.is_none()), "Режим").or_else(|| list(self.unset(air), "Обдув").map(|t| t.replace("вписано", "вказано")))
+        list(self.unset(|j| j.mode.is_none()), "Режим не вписано: {}").or_else(|| list(self.unset(air), "Обдув не вказано: {}"))
     }
 
     pub fn drawn(&self) -> Option<Arc<Route>> {
@@ -288,19 +291,19 @@ impl App {
         let p = theme::of(ui);
         let route = self.drawn();
         ui.horizontal(|ui| {
-            ui.label("Шлях");
+            ui.label(tr("Шлях"));
             let Some(r) = &route else { return drop(ui.add_enabled(false, Slider::new(&mut 0.0, 0.0..=1.0).show_value(false))) };
             let (total, mut at) = (r.length(), self.preview.at.unwrap_or(r.length()));
             let now = r.spot(at).0;
             // шлях малюємо раз, а станок пройде його стільки разів
             let passes = r.task.stages[r.strokes[now].stage].mode.map_or(1, |m| m.passes);
             let times = if passes > 1 { format!(" · ×{passes}") } else { String::new() };
-            let count = format!("{} з {}{times}", now + 1, r.strokes.len());
+            let count = tf!("{} з {}{}", now + 1, r.strokes.len(), times);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.label(count);
                 ui.spacing_mut().slider_width = (ui.available_width() - 8.0).max(80.0);
                 let s = ui.add(Slider::new(&mut at, 0.0..=total).show_value(false));
-                s.widget_info(|| WidgetInfo::slider(true, at, "Шлях"));
+                s.widget_info(|| WidgetInfo::slider(true, at, tr("Шлях")));
                 if s.changed() {
                     self.preview.at = (at < total).then_some(at);
                 }
@@ -311,46 +314,50 @@ impl App {
             match self.route() {
                 None => {
                     ui.spinner();
-                    ui.label("Рахую шлях…");
+                    ui.label(tr("Рахую шлях…"));
                 }
                 Some(Err(e)) => drop(ui.colored_label(p.bad, e)),
                 Some(Ok(r)) => {
                     if let Some(t) = &trouble {
                         ui.colored_label(p.weak, t);
                     } else if let Some(name) = &self.preview.saved {
-                        ui.colored_label(p.good, format!("Записано: {name}")).on_hover_text("Перший запуск — з вимкненим лазером");
+                        ui.colored_label(p.good, tf!("Записано: {}", name)).on_hover_text(tr("Перший запуск — з вимкненим лазером"));
+                        // назву вибирала людина, тож лише радимо
+                        if let Some(d) = Path::new(name).file_stem().and_then(|s| rizak_rd::name::doubt(&s.to_string_lossy())) {
+                            ui.colored_label(p.weak, d);
+                        }
                     }
-                    let time = r.task.burn_seconds().map(|s| format!("Приблизно {}, без холостого ходу", spell(s)));
-                    ui.label(time.unwrap_or_default()).on_hover_text("Без розгону й гальмування: насправді довше");
+                    let time = r.task.burn_seconds().map(|s| tf!("Приблизно {}, без холостого ходу", spell(s)));
+                    ui.label(time.unwrap_or_default()).on_hover_text(tr("Без розгону й гальмування: насправді довше"));
                 }
             }
             if let Some(r) = &route {
                 if r.task.early > 0 {
-                    let text = format!("Контур раніше за отвір: {}", r.task.early);
-                    ui.colored_label(p.bad, text).on_hover_text("Деталь може зсунутися. Змініть чергу або впорядкуйте");
+                    let text = tf!("Контур раніше за отвір: {}", r.task.early);
+                    ui.colored_label(p.bad, text).on_hover_text(tr("Деталь може зсунутися. Змініть чергу або впорядкуйте"));
                 }
                 if r.task.doubled > 0 {
-                    ui.colored_label(p.bad, format!("Дублів: {}", r.task.doubled)).on_hover_text("Промінь пройде там двічі. Прибрати — вкладка «Перевірка»");
+                    ui.colored_label(p.bad, tf!("Дублів: {}", r.task.doubled)).on_hover_text(tr("Промінь пройде там двічі. Прибрати — вкладка «Перевірка»"));
                 }
                 if r.task.dots > 0 {
-                    ui.colored_label(p.weak, format!("Точок пропущено: {}", r.task.dots));
+                    ui.colored_label(p.weak, tf!("Точок пропущено: {}", r.task.dots));
                 }
                 if r.task.tight > 0 {
-                    let why = "Вхід чи перемички не вмістилися, або контур зібрано з окремих ліній, або поруч незамкнений різ";
-                    ui.colored_label(p.bad, format!("Без входу чи перемичок: {}", r.task.tight)).on_hover_text(why);
+                    let why = tr("Вхід чи перемички не вмістилися, або контур зібрано з окремих ліній, або поруч незамкнений різ");
+                    ui.colored_label(p.bad, tf!("Без входу чи перемичок: {}", r.task.tight)).on_hover_text(why);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.button("Закрити").on_hover_text("Esc або F5").clicked() {
+                if ui.button(tr("Закрити")).on_hover_text(tr("Esc або F5")).clicked() {
                     self.toggle_preview();
                 }
                 let free = trouble.is_none() && !self.runs(Slot::File);
-                let button = ui.add_enabled(free, egui::Button::new(".rd (проба)"));
-                if button.on_hover_text("Файл для станка").on_disabled_hover_text(trouble.unwrap_or_default()).clicked() {
+                let button = ui.add_enabled(free, egui::Button::new(tr(".rd (проба)")));
+                if button.on_hover_text(tr("Файл для станка")).on_disabled_hover_text(trouble.unwrap_or_default()).clicked() {
                     self.preview.recording = self.drawn();
                 }
-                let b = ui.button(format!("Старт: {}", side_name(self.preview.anchor))).on_hover_text("Де на роботі стоїть голова на старті");
-                Popup::menu(&b).show(|ui| anchors(ui, &mut self.preview.anchor, "Звідси стартує голова"));
+                let b = ui.button(tf!("Старт: {}", side_name(self.preview.anchor))).on_hover_text(tr("Де на роботі стоїть голова на старті"));
+                Popup::menu(&b).show(|ui| anchors(ui, &mut self.preview.anchor, tr("Звідси стартує голова")));
             });
         });
     }
@@ -391,10 +398,10 @@ impl App {
                 pos = line[line.len() - 1];
             }
         }
-        numbers(&painter, &route, now, r, |q| screen(q), v.region(r.width() as f64, r.height() as f64, 1.0), p);
+        numbers(&painter, &route, now, r, screen, v.region(r.width() as f64, r.height() as f64, 1.0), p);
         let start = Rect::from_center_size(screen(route.task.origin), vec2(10.0, 10.0));
         painter.rect_stroke(start, 0.0, Stroke::new(2.0, p.accent), StrokeKind::Middle);
-        painter.text(start.left_bottom() + vec2(0.0, 3.0), Align2::LEFT_TOP, "Старт", egui::FontId::proportional(13.0), p.accent);
+        painter.text(start.left_bottom() + vec2(0.0, 3.0), Align2::LEFT_TOP, tr("Старт"), egui::FontId::proportional(13.0), p.accent);
         let b = screen(beam);
         painter.circle_stroke(b, 5.0, Stroke::new(2.0, p.accent));
         painter.hline(b.x - 9.0..=b.x + 9.0, b.y, Stroke::new(1.0, p.accent));

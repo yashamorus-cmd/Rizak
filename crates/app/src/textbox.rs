@@ -8,7 +8,7 @@ use crate::theme;
 use eframe::egui::{
     self, Button, Color32, Key, Modifiers, Popup, PopupCloseBehavior, Rect, Response, Role, ScrollArea, Sense, Shape as Mark, Stroke, TextEdit, WidgetInfo, pos2, vec2,
 };
-use rizak_core::{Bounds, Layer, Object, Pt, Shape, move_by, next_group};
+use rizak_core::{Bounds, Layer, Object, Pt, Shape, move_by, next_group, tf, tr};
 use rizak_text::{Align, Font, FontInfo, TextOptions, system_fonts, text_to_shapes};
 
 const MAX_HEIGHT: f64 = 1000.0;
@@ -105,7 +105,7 @@ fn sketch(font: &Font, w: &Wanted) -> Result<Sketch, String> {
 fn put(o: &mut Opened, shapes: &[Shape], at: Pt) {
     let mut doc = (**o.doc()).clone();
     if doc.layers.is_empty() {
-        doc.layers.push(Layer { name: "Різ".into(), color: CUT, visible: true });
+        doc.layers.push(Layer { name: tr("Різ").into(), color: CUT, visible: true });
     }
     let first = doc.objects.len();
     // з одного контуру групи не буває
@@ -150,12 +150,12 @@ impl TextBox {
 
     /// Кнопка з назвою шрифту й список із пошуком під нею.
     fn font_picker(&mut self, ui: &mut egui::Ui) {
-        let name = self.font.as_ref().map_or("Немає".into(), title);
+        let name = self.font.as_ref().map_or(tr("Немає").into(), title);
         let button = ui.add(Button::new(&name).truncate().right_text("   ").min_size(vec2(300.0, 32.0)));
         // такого трикутника у шрифті немає
         let c = button.rect.right_center() - vec2(14.0, 0.0);
         ui.painter().add(Mark::convex_polygon(vec![c + vec2(-4.0, -2.5), c + vec2(4.0, -2.5), c + vec2(0.0, 3.0)], theme::of(ui).weak, Stroke::NONE));
-        button.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("Шрифт: {name}")));
+        button.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, tf!("Шрифт: {}", name)));
         if button.clicked() {
             self.search.clear();
             self.row = 0;
@@ -164,8 +164,8 @@ impl TextBox {
         Popup::from_toggle_button_response(&button).close_behavior(PopupCloseBehavior::CloseOnClickOutside).width(button.rect.width()).show(|ui| {
             // однорядкове поле саме забрало б стрілки собі
             let (up, down, enter) = ui.input_mut(|i| (i.consume_key(Modifiers::NONE, Key::ArrowUp), i.consume_key(Modifiers::NONE, Key::ArrowDown), i.key_pressed(Key::Enter)));
-            let search = ui.add(TextEdit::singleline(&mut self.search).hint_text("Пошук").desired_width(f32::INFINITY).margin(vec2(6.0, 5.0)));
-            search.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Пошук шрифту"));
+            let search = ui.add(TextEdit::singleline(&mut self.search).hint_text(tr("Пошук")).desired_width(f32::INFINITY).margin(vec2(6.0, 5.0)));
+            search.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, tr("Пошук шрифту")));
             if button.clicked() {
                 search.request_focus();
             }
@@ -176,7 +176,7 @@ impl TextBox {
             }
             self.row = (self.row + usize::from(down)).saturating_sub(usize::from(up)).min(list.len().saturating_sub(1));
             if list.is_empty() {
-                note(ui, "Не знайдено");
+                note(ui, tr("Не знайдено"));
                 return;
             }
             let (now, row) = (&self.font, self.row);
@@ -193,7 +193,7 @@ impl TextBox {
                         let name = egui::RichText::new(title(list[i]));
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if !list[i].ukrainian {
-                                note(ui, "без укр.");
+                                note(ui, tr("без укр."));
                             }
                             let name = if now.as_ref() == Some(list[i]) { name.strong() } else { name };
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| ui.add(egui::Label::new(name).truncate()));
@@ -211,13 +211,13 @@ impl TextBox {
     fn view(&self, ui: &mut egui::Ui, ink: Color32) {
         let p = theme::of(ui);
         let (r, resp) = ui.allocate_exact_size(VIEW, Sense::hover());
-        resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, "Вигляд тексту"));
+        resp.widget_info(|| WidgetInfo::labeled(Role::Image, true, tr("Вигляд тексту")));
         ui.painter().rect(r, 5.0, p.canvas, Stroke::new(1.0, p.border), egui::StrokeKind::Inside);
         // поки рахується нове, лишається попередній вигляд — інакше він блимав би від кожної літери
         let made = self.made.as_ref().filter(|_| self.wanted().is_some()).and_then(|m| m.1.as_ref().ok());
         let Some((s, b)) = made.and_then(|s| Some((s, s.bounds?))) else { return };
         let Some(lines) = &s.lines else {
-            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, "Забагато для вигляду", egui::TextStyle::Body.resolve(ui.style()), p.weak);
+            ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, tr("Забагато для вигляду"), egui::TextStyle::Body.resolve(ui.style()), p.weak);
             return;
         };
         let room = r.shrink(MARGIN);
@@ -236,7 +236,7 @@ impl TextBox {
                 ui.label(s.bounds.map_or(" ".into(), |b| size(b.width(), b.height())));
                 if !s.missing.is_empty() {
                     let some: Vec<String> = s.missing.iter().take(MAX_MISSING).map(char::to_string).collect();
-                    ui.colored_label(p.bad, format!("Немає в шрифті: {}{}", some.join(", "), if s.missing.len() > MAX_MISSING { "…" } else { "" }));
+                    ui.colored_label(p.bad, tf!("Немає в шрифті: {}{}", some.join(", "), if s.missing.len() > MAX_MISSING { "…" } else { "" }));
                 }
             }
             Some(Err(e)) => drop(ui.colored_label(p.bad, e)),
@@ -252,25 +252,25 @@ impl TextBox {
             .id_salt("text")
             .max_height(66.0)
             .show(ui, |ui| ui.add(TextEdit::multiline(&mut self.text).id(egui::Id::unique("text field")).desired_rows(3).desired_width(f32::INFINITY).margin(vec2(6.0, 5.0))));
-        named(&first.inner, "Напис");
+        named(&first.inner, tr("Напис"));
         if !std::mem::replace(&mut self.shown, true) {
             first.inner.request_focus();
         }
         self.font_picker(ui);
         ui.horizontal(|ui| {
-            ui.label("Висота, мм");
+            ui.label(tr("Висота, мм"));
             let r = ui.add(TextEdit::singleline(&mut self.height).desired_width(60.0).char_limit(12).margin(vec2(6.0, 5.0)));
-            named(&r, "Висота, мм");
-            r.on_hover_text("Великих літер");
+            named(&r, tr("Висота, мм"));
+            r.on_hover_text(tr("Великих літер"));
             ui.spacing_mut().item_spacing.x = 3.0;
             ui.add_enabled_ui(self.text.trim_end().lines().count() > 1, |ui| {
-                for (align, name) in [(Align::Left, "Ліворуч"), (Align::Center, "Посередині"), (Align::Right, "Праворуч")] {
+                for (align, name) in [(Align::Left, tr("Ліворуч")), (Align::Center, tr("Посередині")), (Align::Right, tr("Праворуч"))] {
                     ui.selectable_value(&mut self.align, align, name);
                 }
             });
         });
         if self.height().is_none() {
-            ui.colored_label(p.bad, format!("Більше 0, до {MAX_HEIGHT}"));
+            ui.colored_label(p.bad, tf!("Більше 0, до {}", MAX_HEIGHT));
         }
         self.view(ui, ink);
         self.state(ui);
@@ -287,7 +287,7 @@ impl App {
         if t.fonts.is_none() {
             // порожній список і після збою: інакше пошук починався б щокадру
             t.fonts = Some(vec![]);
-            return self.background(ctx, Slot::Text, "Шукаю шрифти…", || {
+            return self.background(ctx, Slot::Text, tr("Шукаю шрифти…"), || {
                 let fonts = system_fonts();
                 Event::Done(Box::new(move |app| app.textbox.found(fonts)))
             });
@@ -295,8 +295,8 @@ impl App {
         let Some(w) = t.wanted().filter(|w| t.asked.as_ref() != Some(w)) else { return };
         t.asked = Some(w.clone());
         let known = t.loaded.as_ref().filter(|l| l.0 == w.font).map(|l| l.1.clone());
-        self.background(ctx, Slot::Text, "Готую текст…", move || {
-            let font = known.map_or_else(|| Font::load(&w.font).map_err(|_| "Шрифт не відкрився".to_owned()), Ok);
+        self.background(ctx, Slot::Text, tr("Готую текст…"), move || {
+            let font = known.map_or_else(|| Font::load(&w.font).map_err(|_| tr("Шрифт не відкрився").to_owned()), Ok);
             let made = font.as_ref().map_err(Clone::clone).and_then(|f| sketch(f, &w));
             Event::Done(Box::new(move |app| {
                 app.textbox.loaded = font.ok().map(|f| (w.font.clone(), f));
@@ -313,20 +313,20 @@ impl App {
         let mut t = std::mem::take(&mut self.textbox);
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
         let quick = ctx.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        let (add, close) = modal(ctx, "text", "Текст", |ui| {
+        let (add, close) = modal(ctx, "text", tr("Текст"), |ui| {
             ui.set_width(VIEW.x);
             if searching {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label("Шукаю шрифти…");
+                    ui.label(tr("Шукаю шрифти…"));
                 });
             }
             let ink = theme::of(ui).layer(ink);
             t.body(ui, ink);
             ui.horizontal(|ui| {
                 let ready = t.ready().is_some();
-                let add = self.primary(ui, "Додати текст", ready) || quick && ready;
-                (ui.button("Скасувати").clicked() || add).then_some(add)
+                let add = self.primary(ui, tr("Додати текст"), ready) || quick && ready;
+                (ui.button(tr("Скасувати")).clicked() || add).then_some(add)
             })
             .inner
         });

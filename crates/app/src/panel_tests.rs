@@ -240,7 +240,7 @@ fn offset_keeps_distance_and_goes_to_the_chosen_layer() {
     near_box(&w.shapes()[1], [17.5, 17.5, 62.5, 52.5]);
     w.shapes()[1].flatten(0.001).into_iter().for_each(|p| near(away(p, &source), 2.5, 1e-3));
     w.key(CTRL, Key::Z);
-    assert_eq!(w.shapes(), [source.clone()]);
+    assert_eq!(w.shapes(), std::slice::from_ref(&source));
     // всередину, два проходи
     w.opened().select(vec![0]);
     w.press("Всередину");

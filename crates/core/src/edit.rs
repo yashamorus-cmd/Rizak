@@ -1,7 +1,7 @@
 //! Правка: переміщення, поворот, масштаб, дзеркало, вирівнювання, нові фігури.
 //! Кути — у радіанах, вісь Y дивиться вгору. Зайві номери у виборі ігноруються.
 use crate::contour::Grid;
-use crate::{Affine, Bounds, Document, Object, Pt, Shape, Spline, Vertex, pt};
+use crate::{Affine, Bounds, Document, Object, Pt, Shape, Spline, Vertex, pt, tr};
 use std::f64::consts::{FRAC_PI_2, PI, SQRT_2, TAU};
 
 /// Новий документ і номери вибраних об'єктів у ньому (після розпаду фігур чи видалення вони інші).
@@ -48,7 +48,7 @@ const MAX_OBJECTS: usize = 5_000_000;
 const ZERO: f64 = 1e-9;
 
 fn finite(values: &[f64]) -> Result<(), String> {
-    if values.iter().all(|v| v.abs() < 1e12) { Ok(()) } else { Err("Неправильне або завелике число".into()) }
+    if values.iter().all(|v| v.abs() < 1e12) { Ok(()) } else { Err(tr("Неправильне або завелике число").into()) }
 }
 
 /// Вибрані номери за зростанням, без повторів і зайвих.
@@ -69,7 +69,7 @@ pub(crate) fn edit(doc: &Document, sel: &[usize], mut f: impl FnMut(usize, &Shap
         if on[i] && o.shape.is_finite() {
             for shape in f(i, &o.shape) {
                 if !shape.is_finite() {
-                    return Err("Результат виходить за межі креслення".into());
+                    return Err(tr("Результат виходить за межі креслення").into());
                 }
                 objects.push(Object { layer: o.layer, shape, groups: o.groups.clone() });
             }
@@ -198,7 +198,7 @@ pub fn mirror(doc: &Document, sel: &[usize], a: Pt, b: Pt) -> Result<Edited, Str
     let d = b - a;
     let l = d.x.abs().max(d.y.abs());
     if l < ZERO {
-        return Err("Пряма дзеркала задана однією точкою".into());
+        return Err(tr("Пряма дзеркала задана однією точкою").into());
     }
     let d = d * (1.0 / l);
     let (c, s) = ((d.x * d.x - d.y * d.y) / d.dot(d), 2.0 * d.x * d.y / d.dot(d));
@@ -208,7 +208,7 @@ pub fn mirror(doc: &Document, sel: &[usize], a: Pt, b: Pt) -> Result<Edited, Str
 fn solid(m: &Affine) -> Result<(), String> {
     finite(&[m.a, m.b, m.c, m.d, m.e, m.f])?;
     let (u, v) = (pt(m.a, m.b).len(), pt(m.c, m.d).len());
-    if u.min(v) > 1e-9 && m.det().abs() > 1e-9 * u * v { Ok(()) } else { Err("Масштаб не може бути нульовим".into()) }
+    if u.min(v) > 1e-9 && m.det().abs() > 1e-9 * u * v { Ok(()) } else { Err(tr("Масштаб не може бути нульовим").into()) }
 }
 
 /// Довільне перетворення.
@@ -236,10 +236,10 @@ pub(crate) fn corner(b: &Bounds, anchor: (Anchor, Anchor)) -> Pt {
 pub fn resize(doc: &Document, sel: &[usize], width: Option<f64>, height: Option<f64>, anchor: (Anchor, Anchor), keep: bool) -> Result<Edited, String> {
     let ratio = |want: Option<f64>, now: f64| match want {
         None => Ok(None),
-        Some(w) if !(0.0..1e12).contains(&w) => Err("Неправильний розмір".to_string()),
+        Some(w) if !(0.0..1e12).contains(&w) => Err(tr("Неправильний розмір").to_string()),
         Some(w) if w <= ZERO && now <= ZERO => Ok(None),
-        Some(w) if w <= ZERO => Err("Розмір не може бути нульовим".into()),
-        Some(_) if now <= ZERO => Err("Фігура плоска: цей розмір змінити не можна".into()),
+        Some(w) if w <= ZERO => Err(tr("Розмір не може бути нульовим").into()),
+        Some(_) if now <= ZERO => Err(tr("Фігура плоска: цей розмір змінити не можна").into()),
         Some(w) => Ok(Some(w / now)),
     };
     let b = selection_bounds(doc, sel);
@@ -310,7 +310,7 @@ pub fn distribute(doc: &Document, groups: &[Vec<usize>], axis: Axis, by: Spread)
 /// Дописує в кінець документа n копій вибраного: k-та (від 1) — make(k, фігура).
 fn copies(doc: &Document, ids: &[usize], n: usize, make: impl Fn(usize, &Shape) -> Vec<Shape>) -> Result<Document, String> {
     if n.checked_mul(ids.len()).is_none_or(|k| k > MAX_OBJECTS) {
-        return Err("Забагато копій".into());
+        return Err(tr("Забагато копій").into());
     }
     let mut out = doc.clone();
     out.objects.reserve(n * ids.len());
@@ -327,7 +327,7 @@ fn copies(doc: &Document, ids: &[usize], n: usize, make: impl Fn(usize, &Shape) 
         for o in ids.iter().map(|&i| &doc.objects[i]).filter(|o| o.shape.is_finite()) {
             for shape in make(k, &o.shape) {
                 if !shape.is_finite() {
-                    return Err("Копії виходять за межі креслення".into());
+                    return Err(tr("Копії виходять за межі креслення").into());
                 }
                 out.objects.push(Object { layer: o.layer, shape, groups: o.groups.iter().map(&mut renew).collect() });
             }
@@ -346,9 +346,9 @@ pub fn duplicate(doc: &Document, sel: &[usize], by: Pt) -> Result<Edited, String
 /// Прямокутний масив cols × rows разом з оригіналом; вибраним стає весь масив.
 pub fn array_grid(doc: &Document, sel: &[usize], cols: usize, rows: usize, step: Pt) -> Result<Edited, String> {
     finite(&[step.x, step.y])?;
-    let n = cols.checked_mul(rows).ok_or("Забагато копій")?;
+    let n = cols.checked_mul(rows).ok_or(tr("Забагато копій"))?;
     let mut ids = picks(doc, sel);
-    let out = copies(doc, &ids, n.checked_sub(1).ok_or("Потрібен хоча б один стовпець і рядок")?, |k, s| {
+    let out = copies(doc, &ids, n.checked_sub(1).ok_or(tr("Потрібен хоча б один стовпець і рядок"))?, |k, s| {
         vec![shift(s.clone(), pt(step.x * (k % cols) as f64, step.y * (k / cols) as f64))]
     })?;
     ids.extend(doc.objects.len()..out.objects.len());
@@ -359,7 +359,7 @@ pub fn array_grid(doc: &Document, sel: &[usize], cols: usize, rows: usize, step:
 /// за меншого кута остання копія стоїть точно на ньому. Без turned копії лише зсуваються.
 pub fn array_polar(doc: &Document, sel: &[usize], count: usize, center: Pt, angle: f64, turned: bool) -> Result<Edited, String> {
     finite(&[center.x, center.y, angle])?;
-    let n = count.checked_sub(1).ok_or("Потрібна хоча б одна копія")?;
+    let n = count.checked_sub(1).ok_or(tr("Потрібна хоча б одна копія"))?;
     let steps = if angle.abs() >= TAU - 1e-9 { count } else { n };
     let mut ids = picks(doc, sel);
     let from = selection_bounds(doc, sel).map_or(center, |b| b.center());
@@ -379,7 +379,7 @@ pub fn remove(doc: &Document, sel: &[usize]) -> Edited {
 
 pub fn set_layer(doc: &Document, sel: &[usize], layer: usize) -> Result<Edited, String> {
     if layer >= doc.layers.len() {
-        return Err("Немає такого шару".into());
+        return Err(tr("Немає такого шару").into());
     }
     let (mut doc, sel) = (doc.clone(), picks(doc, sel));
     sel.iter().for_each(|&i| doc.objects[i].layer = layer);
@@ -619,7 +619,7 @@ fn chain_path(mut s: Vec<Seg>, closed: bool) -> Option<Shape> {
 /// Частини за потреби розвертаються; новий контур стає на місце найменшого номера.
 pub fn join(doc: &Document, sel: &[usize], tol: f64) -> Result<Edited, String> {
     if !(0.0..=10.0).contains(&tol) {
-        return Err("Допуск з'єднання має бути від 0 до 10 мм".into());
+        return Err(tr("Допуск з'єднання має бути від 0 до 10 мм").into());
     }
     let parts: Vec<(usize, Vec<Seg>)> = picks(doc, sel).into_iter().filter_map(|i| Some((i, open_segments(&doc.objects[i].shape)?))).collect();
     // кінець e: частина e / 2, парний — її початок

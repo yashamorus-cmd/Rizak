@@ -1,7 +1,7 @@
 //! Розкладка деталей на аркуші. Спершу швидко за габаритами (MaxRects), потім за справжньою формою: деталь ріжемо на трапеції
 //! з вертикальними боками, і для кожного x точно відомо, на які y стати не можна. Місце шукаємо «знизу-зліва».
 use crate::contour::{Contour, area, inside, outline};
-use crate::{Affine, Bounds, Document, Object, Part, Parts, Pt, Shape, pt};
+use crate::{Affine, Bounds, Document, Object, Part, Parts, Pt, Shape, pt, tf, tr};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -105,31 +105,31 @@ fn objects(p: &Part) -> Vec<usize> {
 
 /// Розкладає деталі. progress отримує частку 0..1 і повертає false, щоб зупинити.
 pub fn nest(doc: &Document, parts: &Parts, o: &NestOptions, mut progress: impl FnMut(f64) -> bool) -> Result<Nested, String> {
-    let good = |v: f64, name: &str| if v.is_finite() && (0.0..1e7).contains(&v) { Ok(v) } else { Err(format!("Неправильне значення: {name}")) };
-    let (margin, gap) = (good(o.margin, "поле від краю")?, good(o.gap, "проміжок")?);
-    let room = pt(good(o.width, "ширина аркуша")? - 2.0 * margin, good(o.height, "висота аркуша")? - 2.0 * margin);
+    let good = |v: f64, name: &str| if v.is_finite() && (0.0..1e7).contains(&v) { Ok(v) } else { Err(tf!("Неправильне значення: {}", name)) };
+    let (margin, gap) = (good(o.margin, tr("поле від краю"))?, good(o.gap, tr("проміжок"))?);
+    let room = pt(good(o.width, tr("ширина аркуша"))? - 2.0 * margin, good(o.height, tr("висота аркуша"))? - 2.0 * margin);
     if o.width <= 0.0 || o.height <= 0.0 {
-        return Err("Розмір аркуша має бути більший за нуль".into());
+        return Err(tr("Розмір аркуша має бути більший за нуль").into());
     }
     if room.x <= 0.0 || room.y <= 0.0 {
-        return Err("Поля більші за аркуш".into());
+        return Err(tr("Поля більші за аркуш").into());
     }
     if o.seconds.is_nan() || o.seconds < 0.0 {
-        return Err("Неправильний ліміт часу".into());
+        return Err(tr("Неправильний ліміт часу").into());
     }
     let angles: Vec<f64> = match o.turns {
         Turns::None => vec![0.0],
         Turns::Half => vec![0.0, 180.0],
         Turns::Quarter => vec![0.0, 90.0, 180.0, 270.0],
         Turns::Step(s) if (0.1..=360.0).contains(&s) => (0..3600).map(|i| i as f64 * s).take_while(|a| *a < 360.0 - 1e-9).collect(),
-        Turns::Step(_) => return Err("Крок повороту — від 0,1° до 360°".into()),
+        Turns::Step(_) => return Err(tr("Крок повороту — від 0,1° до 360°").into()),
     };
     let copies = |i: usize| o.copies.get(i).copied().unwrap_or(1);
     if (0..parts.parts.len()).try_fold(0usize, |n, i| n.checked_add(copies(i))).is_none_or(|n| n > MAX_COPIES) {
-        return Err(format!("Забагато копій: можна до {MAX_COPIES}"));
+        return Err(tf!("Забагато копій: можна до {}", MAX_COPIES));
     }
     if parts.parts.iter().any(|p| p.outline.is_empty() || objects(p).iter().any(|&i| i >= doc.objects.len())) {
-        return Err("Список деталей не від цього креслення".into());
+        return Err(tr("Список деталей не від цього креслення").into());
     }
     let limit = Duration::from_secs_f64(o.seconds.min(86400.0));
     let mut meter = Meter { ops: 0, budget: o.seconds.min(86400.0) * RATE, start: Instant::now(), limit, progress: &mut progress, shown: 0.0, stopped: false, late: false };
@@ -143,7 +143,7 @@ pub fn nest(doc: &Document, parts: &Parts, o: &NestOptions, mut progress: impl F
     let least = nets.iter().map(|a| a.0).fold(f64::INFINITY, f64::min);
     for (&i, &(_, net)) in used.iter().zip(&nets) {
         if !(meter.progress)(0.0) {
-            return Err("Розкладку скасовано".into());
+            return Err(tr("Розкладку скасовано").into());
         }
         let (mut kind, anchor) = Kind::new(doc, &parts.parts[i], net, o.in_holes.then_some(least));
         let twin = kinds.iter().position(|k| k.same(&kind)).unwrap_or_else(|| {
@@ -173,6 +173,7 @@ pub fn nest(doc: &Document, parts: &Parts, o: &NestOptions, mut progress: impl F
         out.sheets.push(Sheet { parts: spots.len(), area, fill: 100.0 * area / (o.width * o.height), bounds: Bounds { min: b.min + shift, max: b.max + shift } });
         out.area += area;
         for s in spots {
+            // розкладка ставить кожен елемент items рівно раз, а items складено з цієї ж черги
             let (part, copy, anchor) = queue[s.kind].pop().unwrap();
             let t = &kinds[s.kind].turns[s.turn];
             let at = Affine::translate(s.at + shift - t.min) * t.m * Affine::translate(pt(-anchor.x, -anchor.y));
@@ -394,6 +395,7 @@ impl Kind {
 
     fn turned(&self, deg: f64) -> Turn {
         let m = rotation(deg);
+        // точки є: без них у choose_turns не знайшлося б жодного кута
         let points = Bounds::of(self.rings.iter().flatten().map(|p| m.apply(*p))).unwrap();
         let pad = |s: &Shape| if matches!(s, Shape::Spline(_)) { 1e-3 } else { 0.0 };
         let b = self
@@ -530,8 +532,8 @@ fn trapezoids(rings: &[Vec<Pt>], fill: impl Fn(i32) -> bool) -> Vec<Trapezoid> {
     out
 }
 
-/// Розширює область ліворуч від контурів на d; зайві петлі потім відкидає число обертів.
-fn inflate(ring: &[Pt], d: f64) -> Vec<Pt> {
+/// Розширює область ліворуч від контурів на d; зайві петлі потім відкидає число обертів. solid — це матеріал, а не отвір.
+fn inflate(ring: &[Pt], d: f64, solid: bool) -> Vec<Pt> {
     let mut p: Vec<Pt> = vec![];
     ring.iter().for_each(|q| {
         if p.last().is_none_or(|l| l.dist(*q) > 1e-6) {
@@ -544,7 +546,7 @@ fn inflate(ring: &[Pt], d: f64) -> Vec<Pt> {
     let n = p.len();
     if n < 3 {
         // тонша за мікрон — просто смужка; такий отвір зникає
-        let Some(b) = Bounds::of(ring.iter().copied()).filter(|_| signed(ring) >= 0.0) else { return vec![] };
+        let Some(b) = Bounds::of(ring.iter().copied()).filter(|_| solid) else { return vec![] };
         let (a, z) = (b.min - pt(d, d), b.max + pt(d, d));
         return vec![a, pt(z.x, a.y), z, pt(a.x, z.y), a];
     }
@@ -584,7 +586,9 @@ struct Solid {
 
 impl Solid {
     fn new(rings: &[Vec<Pt>], grow: f64, turn: usize, size: Pt) -> Solid {
-        let grown: Vec<Vec<Pt>> = if grow > 0.0 { rings.iter().map(|r| inflate(r, grow)).collect() } else { rings.to_vec() };
+        // перший контур — завжди матеріал: у тоненької голки знак площі після повороту залежить від округлення
+        let widen = |(i, r): (usize, &Vec<Pt>)| inflate(r, grow, i == 0 || signed(r) >= 0.0);
+        let grown: Vec<Vec<Pt>> = if grow > 0.0 { rings.iter().enumerate().map(widen).collect() } else { rings.to_vec() };
         let body = trapezoids(&grown, |w| w > 0);
         let mut far = f64::NEG_INFINITY;
         let reach = body.iter().map(|t| (far = far.max(t.x1), far).1).collect();
@@ -663,6 +667,7 @@ struct Layout {
     by_shape: bool,
 }
 
+/// Аркуш додають лише разом із першою деталлю, тож порожніх spots не буває.
 fn extent(kinds: &[Kind], spots: &[Spot]) -> Bounds {
     spots.iter().map(|s| Bounds { min: s.at, max: s.at + kinds[s.kind].turns[s.turn].size }).reduce(Bounds::union).unwrap()
 }
@@ -696,13 +701,14 @@ fn search(kinds: &mut [Kind], items: &[usize], room: Pt, gap: f64, by_shape: boo
     for run in 0..12 {
         let sheets = pack_rects(kinds, &orders[run % 4], room, gap, run / 4, best.is_none(), meter);
         if meter.stopped && best.is_none() {
-            return Err("Розкладку скасовано".into());
+            return Err(tr("Розкладку скасовано").into());
         }
         let Some(l) = sheets.map(|s| Layout::new(kinds, s, false)) else { break };
         if best.as_ref().is_none_or(|b| l.better(b)) {
             best = Some(l);
         }
     }
+    // перший прохід обов'язковий: він закінчується розкладкою або скасуванням вище
     let mut best = best.unwrap();
     if !by_shape {
         return Ok(best);
@@ -808,6 +814,10 @@ fn pack_rects(kinds: &[Kind], order: &[usize], room: Pt, gap: f64, rule: usize, 
                 }
             }
             meter.ops += (free.len() * turns[kind].len()) as u64;
+            if let (None, true, Some(&t)) = (best, spots.is_empty(), turns[kind].first()) {
+                // розмір уже перевірено, тож відмовити міг лише останній знак округлення; інакше порожні аркуші додавалися б без кінця
+                best = Some(([0.0; 2], t, pt(0.0, 0.0), kinds[kind].turns[t].size + pt(gap, gap)));
+            }
             match best {
                 Some((_, turn, at, size)) => {
                     spots.push(Spot { kind, turn, at });

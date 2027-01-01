@@ -1,0 +1,83 @@
+name: Випуск
+# Мітка v* збирає програму для трьох систем і складає ЧЕРНЕТКУ випуску: опублікувати її має людина.
+# Ручний запуск (Actions → «Випуск» → Run workflow) лише збирає: готові файли лежать у розділі Artifacts цього запуску.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+# збирання — лише з правом читати: право писати має тільки остання задача, яка нічого не збирає
+permissions:
+  contents: read
+jobs:
+  linux:
+    # старіша система — старіша libc: програма запуститься й на неновому Linux
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - run: tools/package.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+          if-no-files-found: error
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+        shell: bash
+      - run: python tools/make_licenses.py --check
+      - run: cargo build --release --locked -p rizak
+      - name: Архів
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $version = $env:TAG.TrimStart("v")
+          $dir = "dist/rizak-$version-windows-x86_64"
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item target/release/rizak.exe, LICENSE, THIRD-PARTY.txt, README.md $dir
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/*.zip
+          if-no-files-found: error
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: tools/bundle-macos.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.zip
+          if-no-files-found: error
+  draft:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows, macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Чернетка випуску
+        # назва мітки — через змінні, а не вставкою в команду: так її вміст не може стати командою
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release create "$TAG" dist/* --repo "$REPO" --draft --title "Rizak $TAG" --notes "Вихідний код цієї версії — за міткою $TAG. Збірки для Windows і macOS не перевірено на справжніх комп'ютерах і не підписано. Файл .rd для контролерів Ruida — проба, на станку не перевірено."

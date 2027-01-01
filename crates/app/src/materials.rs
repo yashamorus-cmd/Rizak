@@ -6,6 +6,7 @@ use crate::jobs::Job;
 use crate::text::{num, parse_num};
 use crate::theme;
 use eframe::egui::{self, CollapsingHeader, Color32, ComboBox, Frame, Grid, Key, Popup, Response, Role, ScrollArea, TextEdit, TextStyle, WidgetInfo, vec2};
+use rizak_core::{tf, tr};
 
 /// Порожнє значення — людина його ще не вписала.
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
@@ -114,7 +115,7 @@ fn passes(text: &str) -> Option<Option<u32>> {
 }
 
 fn above(text: &str, max: f64) -> Option<String> {
-    real(text, max).is_none().then(|| format!("Більше 0, до {}", num(max)))
+    real(text, max).is_none().then(|| tf!("Більше 0, до {}", num(max)))
 }
 
 /// Що не так із полем цієї колонки.
@@ -122,7 +123,7 @@ fn problem(column: usize, text: &str) -> Option<String> {
     match column {
         0 => above(text, MAX_POWER),
         1 => above(text, MAX_SPEED),
-        _ => passes(text).is_none().then(|| format!("Ціле, 1–{MAX_PASSES}")),
+        _ => passes(text).is_none().then(|| tf!("Ціле, 1–{}", MAX_PASSES)),
     }
 }
 
@@ -133,8 +134,8 @@ fn min_problem(min: &str, power: &str) -> Option<String> {
         return above;
     }
     match real(power, MAX_POWER) {
-        Some(None) => Some("Спершу потужність".into()),
-        Some(Some(max)) if real(min, max).is_none() => Some("Не більше за потужність".into()),
+        Some(None) => Some(tr("Спершу потужність").into()),
+        Some(Some(max)) if real(min, max).is_none() => Some(tr("Не більше за потужність").into()),
         _ => None, // про хибну потужність уже сказано під її полем
     }
 }
@@ -178,13 +179,13 @@ impl Mode {
     pub fn ready(&self) -> Result<Ready, &'static str> {
         let (power, speed) = match (self.power, self.speed) {
             (Some(power), Some(speed)) => (power, speed),
-            (None, None) => return Err("Впишіть потужність і швидкість"),
-            (None, _) => return Err("Впишіть потужність"),
-            (_, None) => return Err("Впишіть швидкість"),
+            (None, None) => return Err(tr("Впишіть потужність і швидкість")),
+            (None, _) => return Err(tr("Впишіть потужність")),
+            (_, None) => return Err(tr("Впишіть швидкість")),
         };
         let min = self.min.unwrap_or(power);
         if min > power {
-            return Err("Мін. потужність більша за найбільшу");
+            return Err(tr("Мін. потужність більша за найбільшу"));
         }
         Ok(Ready { power, min, speed, passes: self.passes.unwrap_or(1), air: self.air })
     }
@@ -192,7 +193,7 @@ impl Mode {
     /// Одним рядком, без порожніх значень.
     pub fn short(&self) -> String {
         let min = self.min.map_or(String::new(), |v| format!("{}–", num(v)));
-        let parts = [self.power.map(|v| format!("{min}{} %", num(v))), self.speed.map(|v| format!("{} мм/с", num(v))), self.passes.map(|n| format!("×{n}"))];
+        let parts = [self.power.map(|v| format!("{min}{} %", num(v))), self.speed.map(|v| tf!("{} мм/с", num(v))), self.passes.map(|n| format!("×{n}"))];
         parts.into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 }
@@ -214,6 +215,11 @@ impl Material {
     }
 }
 
+/// Назва без різниці між великими й малими літерами, як у `taken`; за нею зводяться налаштування двох вікон.
+pub fn entry_name(line: &str) -> Option<String> {
+    Material::parse(line).map(|m| m.name.to_lowercase())
+}
+
 impl Form {
     fn wrong_min(&self) -> bool {
         self.mins.iter().zip(&self.cells).any(|(min, row)| min_problem(min, &row[0]).is_some())
@@ -224,24 +230,24 @@ impl Form {
         let used = self.mins.iter().any(|m| !m.trim().is_empty()) || self.airs.iter().any(Option::is_some);
         // помилку не можна сховати: інакше не видно, чому не зберігається
         let open = if self.wrong_min() { Some(true) } else { first.then_some(used) };
-        CollapsingHeader::new("Ще").open(open).show_unindented(ui, |ui| {
+        CollapsingHeader::new(tr("Ще")).open(open).show_unindented(ui, |ui| {
             Grid::new("more").num_columns(3).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("");
-                ui.label(MIN_POWER).on_hover_text("На поворотах. Порожньо — як потужність");
-                ui.label(AIR);
+                ui.label(tr(MIN_POWER)).on_hover_text(tr("На поворотах. Порожньо — як потужність"));
+                ui.label(tr(AIR));
                 ui.end_row();
                 for (i, job) in JOBS.iter().enumerate() {
                     ui.label(job.name());
                     let wrong = min_problem(&self.mins[i], &self.cells[i][0]);
-                    ui.vertical(|ui| input(ui, &format!("{}: {MIN_POWER}", job.name()), &mut self.mins[i], 90.0, wrong.as_deref()));
+                    ui.vertical(|ui| input(ui, &format!("{}: {}", job.name(), tr(MIN_POWER)), &mut self.mins[i], 90.0, wrong.as_deref()));
                     let air = &mut self.airs[i];
-                    let now = AIRS.iter().find(|a| a.0 == *air).map_or("", |a| a.1);
+                    let now = AIRS.iter().find(|a| a.0 == *air).map_or("", |a| tr(a.1));
                     let list = ComboBox::from_id_salt(("air", i)).selected_text(now).show_ui(ui, |ui| {
                         for (value, name) in AIRS {
-                            ui.selectable_value(air, value, name);
+                            ui.selectable_value(air, value, tr(name));
                         }
                     });
-                    list.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{}: {AIR}", job.name())));
+                    list.response.widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, format!("{}: {}", job.name(), tr(AIR))));
                     ui.end_row();
                 }
             });
@@ -280,7 +286,7 @@ impl Materials {
     }
     fn name_problem(&self, f: &Form) -> Option<&'static str> {
         let name = clean(&f.name);
-        if name.is_empty() { Some("Впишіть назву") } else { self.taken(&name, f.at).then_some("Така назва вже є") }
+        if name.is_empty() { Some(tr("Впишіть назву")) } else { self.taken(&name, f.at).then_some(tr("Така назва вже є")) }
     }
     fn ready(&self, f: &Form) -> bool {
         self.name_problem(f).is_none() && !f.wrong_min() && f.cells.iter().all(|row| row.iter().enumerate().all(|(c, text)| problem(c, text).is_none()))
@@ -316,6 +322,16 @@ impl Materials {
         }
         out
     }
+    /// Перечитує налаштування, не чіпаючи вписаного у відкрите вікно. Матеріал, якого вже немає, стає в ньому новим.
+    pub fn reread(&mut self, text: &str) {
+        let (new, mut form) = (Materials::parse(text), self.form.take());
+        if let Some(f) = &mut form {
+            let name = f.at.and_then(|i| self.own.get(i)).map(|m| m.name.to_lowercase());
+            f.at = name.and_then(|name| new.own.iter().position(|m| m.name.to_lowercase() == name));
+            f.sure &= f.at.is_some();
+        }
+        *self = Materials { form, ..new };
+    }
     pub fn text(&self) -> String {
         [format!("material={}\n", self.chosen)].into_iter().chain(self.own.iter().map(Material::text)).collect()
     }
@@ -336,18 +352,18 @@ impl App {
     pub fn material_button(&mut self, ui: &mut egui::Ui) {
         let now = self.materials.current();
         let room = ui.available_width() - BUTTON_EXTRA;
-        let full = |name: &str| format!("Матеріал: {name}");
+        let full = |name: &str| tf!("Матеріал: {}", name);
         let fits = |name: &str| ui.painter().layout_no_wrap(full(name), TextStyle::Button.resolve(ui.style()), Color32::PLACEHOLDER).size().x <= room;
-        let label = now.map_or("Вибрати матеріал…".into(), |i| full(&brief(&self.materials.own[i].name, fits)));
+        let label = now.map_or(tr("Вибрати матеріал…").into(), |i| full(&brief(&self.materials.own[i].name, fits)));
         // рамка — щоб було видно, що це кнопка, а не напис
         let look = ui.visuals().widgets.inactive;
         let frame = Frame::new().fill(look.weak_bg_fill).stroke(look.bg_stroke).corner_radius(7);
-        let button = frame.show(ui, |ui| icons::show(ui, Icon::Material, &label, "Режими лазера — з матеріалу", true, false)).inner;
+        let button = frame.show(ui, |ui| icons::show(ui, Icon::Material, &label, tr("Режими лазера — з матеріалу"), true, false)).inner;
         let (mut picked, mut form) = (None, None);
         Popup::menu(&button).show(|ui| {
             ui.set_min_width(270.0);
             if !self.materials.own.is_empty() {
-                if ui.selectable_label(now.is_none(), "Без матеріалу").clicked() {
+                if ui.selectable_label(now.is_none(), tr("Без матеріалу")).clicked() {
                     picked = Some(String::new());
                 }
                 ui.separator();
@@ -362,10 +378,10 @@ impl App {
             if !self.materials.own.is_empty() {
                 ui.separator();
             }
-            if ui.button("Додати…").clicked() {
+            if ui.button(tr("Додати…")).clicked() {
                 form = Some(self.materials.form(None));
             }
-            if now.is_some() && ui.button("Змінити…").clicked() {
+            if now.is_some() && ui.button(tr("Змінити…")).clicked() {
                 form = Some(self.materials.form(now));
             }
         });
@@ -381,11 +397,11 @@ impl App {
     pub fn ask_material(&mut self, ctx: &egui::Context) {
         let Some(mut form) = self.materials.form.take() else { return };
         let esc = ctx.input(|i| i.key_pressed(Key::Escape));
-        let title = if form.at.is_some() { "Змінити матеріал" } else { "Новий матеріал" };
+        let title = if form.at.is_some() { tr("Змінити матеріал") } else { tr("Новий матеріал") };
         let (answer, close) = modal(ctx, "material", title, |ui| {
-            ui.label("Назва");
+            ui.label(tr("Назва"));
             let wrong = self.materials.name_problem(&form).filter(|_| self.materials.touched(&form));
-            let first = input(ui, "Назва матеріалу", &mut form.name, 300.0, wrong);
+            let first = input(ui, tr("Назва матеріалу"), &mut form.name, 300.0, wrong);
             let opened = !std::mem::replace(&mut form.shown, true);
             if opened {
                 first.request_focus();
@@ -393,26 +409,26 @@ impl App {
             Grid::new("modes").num_columns(COLUMNS.len() + 1).spacing([12.0, 8.0]).show(ui, |ui| {
                 ui.label("");
                 for title in COLUMNS {
-                    ui.label(title);
+                    ui.label(tr(title));
                 }
                 ui.end_row();
                 for (job, row) in JOBS.iter().zip(&mut form.cells) {
                     ui.label(job.name());
                     for (c, text) in row.iter_mut().enumerate() {
                         let wrong = problem(c, text);
-                        ui.vertical(|ui| input(ui, &format!("{}: {}", job.name(), COLUMNS[c]), text, 90.0, wrong.as_deref()));
+                        ui.vertical(|ui| input(ui, &format!("{}: {}", job.name(), tr(COLUMNS[c])), text, 90.0, wrong.as_deref()));
                     }
                     ui.end_row();
                 }
             });
             form.more(ui, opened);
             ui.horizontal(|ui| {
-                let mut answer = self.primary(ui, "Зберегти", self.materials.ready(&form)).then_some(Answer::Save);
-                if ui.button("Скасувати").clicked() {
+                let mut answer = self.primary(ui, tr("Зберегти"), self.materials.ready(&form)).then_some(Answer::Save);
+                if ui.button(tr("Скасувати")).clicked() {
                     answer = Some(Answer::Cancel);
                 }
                 if form.at.is_some() {
-                    let r = ui.button(if form.sure { "Точно видалити?" } else { "Видалити" });
+                    let r = ui.button(if form.sure { tr("Точно видалити?") } else { tr("Видалити") });
                     // подвійний клік — це ще не підтвердження
                     if r.clicked() && !r.double_clicked() {
                         answer = form.sure.then_some(Answer::Remove);
@@ -746,5 +762,39 @@ mod tests {
         assert_eq!(m.own.iter().map(|m| m.name.as_str()).collect::<Vec<_>>(), ["Дуб", "Бук"]);
         assert_eq!(m.own[0].modes, [Mode { power: None, ..mode(1.0, 20.0, 2) }, Mode::default(), Mode::default()], "хибна потужність — порожньо, а не найближча");
         assert_eq!((m.own[1].modes[0], m.mode(Job::Cut)), (mode(5.5, 7.0, 1), None));
+    }
+
+    #[test]
+    fn foreign_change_keeps_the_open_window() {
+        let path = std::env::temp_dir().join(format!("rizak-material-form-{}.txt", std::process::id()));
+        let acrylic = || Material { name: "Акрил".into(), ..Material::default() };
+        let start = || App::new(&egui::Context::default(), None).remember(Some(path.clone()));
+        let mut w = with(vec![acrylic(), plywood()]);
+        w.app = App::new(&w.ctx, None).remember(Some(path.clone()));
+        w.app.materials.own = vec![acrylic(), plywood()];
+        w.app.materials.chosen = plywood().name;
+        w.app.save_settings();
+        menu(&mut w, BUTTON);
+        menu(&mut w, "Змінити…");
+        retype(&mut w, CUT_POWER, "77");
+        // інше вікно прибрало матеріал перед цим: номер зсунувся
+        let mut other = start();
+        other.materials.remove(0);
+        other.save_settings();
+        w.app.save_settings();
+        let f = w.app.materials.form.as_ref().unwrap();
+        assert_eq!((f.at, f.cells[0][0].as_str(), names(&w)), (Some(0), "77", vec!["Фанера 4 мм"]));
+        // а тепер і той, який змінюють
+        w.press("Видалити");
+        other.materials.remove(0);
+        other.save_settings();
+        w.app.save_settings();
+        let f = w.app.materials.form.as_ref().unwrap();
+        assert_eq!((f.at, f.sure, f.cells[0][0].as_str()), (None, false, "77"));
+        w.press("Зберегти");
+        let again = start();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!((names(&w), again.materials.own), (vec!["Фанера 4 мм"], w.app.materials.own.clone()));
+        assert_eq!(w.app.materials.mode(Job::Cut), Some(&mode(77.0, 20.0, 2)));
     }
 }

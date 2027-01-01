@@ -7,7 +7,7 @@ use crate::text::{num, percent, size};
 use crate::theme::{self, PARTS, Palette};
 use crate::tools::{Change, Draft, Grab, Grip, NodeEdit, Setup, Snap, Tool, cut_off, every15, grid_node, slice};
 use eframe::egui::{self, Align2, Color32, CursorIcon, FontId, Key, Modifiers, PointerButton, Pos2, Rect, Stroke, StrokeKind, Vec2, pos2, vec2};
-use rizak_core::{Affine, Bounds, Node, NodeKind, Pt, nodes, pt};
+use rizak_core::{Affine, Bounds, Node, NodeKind, Pt, nodes, pt, tf, tr};
 use std::sync::{Arc, Mutex};
 
 /// Що показати поверх креслення.
@@ -252,7 +252,7 @@ impl Canvas {
         table(&painter, &v, r, &self.set.desk, p, true);
         table(&painter, &v, r, &self.set.desk, p, false);
         match films {
-            None => self.drawing(&painter, r, &v, o, Overlay::None, p, None),
+            None => self.drawing(&painter, r, &v, o, Overlay::None, None),
             Some(films) => {
                 let (sx, sy) = (2.0 * v.zoom / r.width() as f64, 2.0 * v.zoom / r.height() as f64);
                 let batch = |f: Film| {
@@ -445,7 +445,7 @@ impl Canvas {
         grid(&painter, &v, r, area, p, self.set.step);
         table(&painter, &v, r, &desk, p, false);
         sheets(&painter, &v, r, o, p);
-        self.drawing(&painter, r, &v, o, overlay, p, change.map(|c| c.0.affine()));
+        self.drawing(&painter, r, &v, o, overlay, change.map(|c| c.0.affine()));
         if overlay == Overlay::Problems
             && let Some(at) = o.check.as_ref().and_then(|c| c.focused.map(|i| c.problems[i].at))
         {
@@ -532,12 +532,13 @@ impl Canvas {
         let text = match (self.draft.typed.as_str(), size) {
             ("", None) => return,
             ("", Some(s)) => s,
-            (typed, s) => format!("{typed}|   {}", s.unwrap_or("так не вийде".into())),
+            (typed, s) => format!("{typed}|   {}", s.unwrap_or(tr("так не вийде").into())),
         };
         plate(painter, to_screen(v, r, self.aim) + vec2(24.0, 34.0), Align2::LEFT_CENTER, text, 14.0, p, p.accent);
     }
 
-    fn drawing(&self, painter: &egui::Painter, r: Rect, v: &View, o: &mut Opened, overlay: Overlay, p: &'static Palette, moved: Option<Affine>) {
+    fn drawing(&self, painter: &egui::Painter, r: Rect, v: &View, o: &mut Opened, overlay: Overlay, moved: Option<Affine>) {
+        let p = theme::palette(painter.ctx().global_style().visuals.dark_mode);
         let size = (r.width() as f64, r.height() as f64);
         let tinted = overlay == Overlay::Parts && o.split_ready();
         let base: Vec<Color32> = if tinted {
@@ -615,7 +616,7 @@ fn measure(painter: &egui::Painter, v: &View, r: Rect, a: Pt, b: Pt, p: &Palette
     // напис збоку від лінії, щоб її не закривати
     let side = if (e - s).length() > 1.0 { (e - s).normalized().rot90() } else { vec2(0.0, 1.0) };
     let side = if side.y > 0.0 { -side } else { side };
-    plate(painter, mid + side * vec2(110.0, 30.0), Align2::CENTER_CENTER, format!("{} мм   ΔX {}   ΔY {}", num(d.len()), num(d.x.abs()), num(d.y.abs())), 14.0, p, p.accent);
+    plate(painter, mid + side * vec2(110.0, 30.0), Align2::CENTER_CENTER, tf!("{} мм   ΔX {}   ΔY {}", num(d.len()), num(d.x.abs()), num(d.y.abs())), 14.0, p, p.accent);
 }
 
 /// Рамки аркушів останньої розкладки.
@@ -627,7 +628,7 @@ fn sheets(painter: &egui::Painter, v: &View, r: Rect, o: &Opened, p: &Palette) {
         painter.rect_stroke(f, 0.0, Stroke::new(1.5, p.weak), StrokeKind::Outside);
         if f.width() > 90.0 {
             let fill = if o.laid.fresh { format!(": {} %", percent(s.fill)) } else { String::new() };
-            painter.text(f.left_top() - vec2(0.0, 5.0), Align2::LEFT_BOTTOM, format!("Аркуш {}{fill}", i + 1), FontId::proportional(13.0), p.weak);
+            painter.text(f.left_top() - vec2(0.0, 5.0), Align2::LEFT_BOTTOM, tf!("Аркуш {}{}", i + 1, fill), FontId::proportional(13.0), p.weak);
         }
     }
 }
@@ -731,9 +732,9 @@ fn grid(painter: &egui::Painter, v: &View, r: Rect, area: Rect, p: &Palette, ste
     let (a, b) = (to_doc(v, r, area.left_bottom()), to_doc(v, r, area.right_top()));
     let lines = |from: f64, to: f64| ((from / step).ceil() as i64..=(to / step).floor() as i64).map(|n| n as f64);
     // спершу дрібні, щоб не різали великих
-    for level in 0..3 {
+    for (level, color) in p.grid.into_iter().enumerate() {
         let mine = |n: &f64| level == if *n == 0.0 { 2 } else { usize::from(n % 10.0 == 0.0) };
-        let line = Stroke::new(1.0, p.grid[level]);
+        let line = Stroke::new(1.0, color);
         for n in lines(a.x, b.x).filter(mine) {
             painter.vline(to_screen(v, r, pt(n * step, 0.0)).x, area.y_range(), line);
         }
@@ -746,7 +747,7 @@ fn grid(painter: &egui::Painter, v: &View, r: Rect, area: Rect, p: &Palette, ste
     let len = (mm * v.zoom) as f32;
     let at = r.left_bottom() + vec2(16.0, -16.0);
     painter.line_segment([at, at + vec2(len, 0.0)], Stroke::new(2.0, p.weak));
-    painter.text(at + vec2(0.0, -6.0), Align2::LEFT_BOTTOM, format!("{} мм", num(mm)), FontId::proportional(13.0), p.weak);
+    painter.text(at + vec2(0.0, -6.0), Align2::LEFT_BOTTOM, tf!("{} мм", num(mm)), FontId::proportional(13.0), p.weak);
 }
 
 #[cfg(test)]

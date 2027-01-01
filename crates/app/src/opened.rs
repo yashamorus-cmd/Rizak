@@ -4,7 +4,7 @@ use crate::nesting::Layout;
 use crate::scene::{Layered, Scene, View, around, lines, touches};
 use crate::text::{OBJECTS, PROBLEMS, count, file_name, problem_group};
 use crate::theme::PARTS;
-use rizak_core::{Bounds, Document, Edited, History, Kind, Layer, Object, Parts, Problem, Pt, Shape, group_count, group_parts, move_by, with_groups};
+use rizak_core::{Bounds, Document, Edited, History, Kind, Layer, Object, Parts, Problem, Pt, Shape, group_count, group_parts, move_by, tf, tr, with_groups};
 use rizak_formats::{Format, Report, Units};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -151,8 +151,12 @@ impl Opened {
     /// Порожній аркуш, готовий до малювання.
     pub fn blank() -> Opened {
         let layer = |name: &str, color| Layer { name: name.into(), color, visible: true };
-        let doc = Document { layers: vec![layer("Різ", CUT), layer("Недоріз", SCORE), layer("Гравіювання", ENGRAVE)], objects: vec![] };
+        let doc = Document { layers: vec![layer(tr("Різ"), CUT), layer(tr("Недоріз"), SCORE), layer(tr("Гравіювання"), ENGRAVE)], objects: vec![] };
         Opened::new(None, Units::Mm, doc, Report::default())
+    }
+    /// Креслення з копії після збою: незбережене, доки людина сама не збереже. saved_to порожній, тож оригінал мовчки не заміниться.
+    pub fn recovered(path: Option<PathBuf>, doc: Document, report: Report) -> Opened {
+        Opened { saved: Arc::default(), ..Opened::new(path, Units::Mm, doc, report) }
     }
 
     pub fn doc(&self) -> &Arc<Document> {
@@ -162,14 +166,14 @@ impl Opened {
         !Arc::ptr_eq(&self.saved, self.doc())
     }
     pub fn title(&self) -> String {
-        let name = self.saved_to.as_ref().or(self.path.as_ref()).map_or("Нове креслення".into(), |p| file_name(p));
+        let name = self.saved_to.as_ref().or(self.path.as_ref()).map_or(tr("Нове креслення").into(), |p| file_name(p));
         format!("{}{name} — Rizak", if self.dirty() { "● " } else { "" })
     }
     /// Куди пропонуємо зберегти: поряд з оригіналом, але під іншою назвою.
     pub fn suggested(&self) -> PathBuf {
         self.saved_to.clone().unwrap_or_else(|| {
             let ext = self.format.extensions()[0];
-            let Some(path) = &self.path else { return format!("Креслення.{ext}").into() };
+            let Some(path) = &self.path else { return tf!("Креслення.{}", ext).into() };
             path.with_file_name(format!("{} — Rizak.{ext}", path.file_stem().unwrap_or_default().to_string_lossy()))
         })
     }
@@ -179,15 +183,15 @@ impl Opened {
         let doc = self.history.doc();
         let mut list = vec![];
         if self.report.skipped > 0 {
-            list.push(format!("Не буде того, що не перенесено під час відкриття: {}. Перелік — у вкладці «Файл».", count(self.report.skipped, OBJECTS)));
+            list.push(tf!("Не буде того, що не перенесено під час відкриття: {}. Перелік — у вкладці «Файл».", count(self.report.skipped, OBJECTS)));
         }
         let flat = doc.objects.iter().filter(|o| matches!(&o.shape, Shape::Ellipse { u, v, .. } if too_flat(*u, *v))).count();
         if flat > 0 && format == Format::Dxf {
-            list.push(format!("Дуже сплющені еліпси стануть ламаними: {flat}."));
+            list.push(tf!("Дуже сплющені еліпси стануть ламаними: {}.", flat));
         }
         let groups = group_count(doc, &(0..doc.objects.len()).collect::<Vec<_>>());
         if groups > 0 {
-            list.push(format!("Групи у файл поки не записуються: після відкриття об'єкти будуть окремими. Груп: {groups}."));
+            list.push(tf!("Групи у файл поки не записуються: після відкриття об'єкти будуть окремими. Груп: {}.", groups));
         }
         list
     }
@@ -269,7 +273,7 @@ impl Opened {
     pub fn create(&mut self, shape: Shape) {
         let mut doc = (**self.doc()).clone();
         if doc.layers.is_empty() {
-            doc.layers.push(Layer { name: "Різ".into(), color: CUT, visible: true });
+            doc.layers.push(Layer { name: tr("Різ").into(), color: CUT, visible: true });
         }
         doc.objects.push(Object { layer: self.active, shape, groups: vec![] });
         let new = doc.objects.len() - 1;
@@ -287,7 +291,7 @@ impl Opened {
     }
     pub fn add_layer(&mut self) {
         let layers = &self.doc().layers;
-        let name = (layers.len() + 1..).map(|n| format!("Шар {n}")).find(|n| layers.iter().all(|l| l.name != *n)).unwrap_or_default();
+        let name = (layers.len() + 1..).map(|n| tf!("Шар {}", n)).find(|n| layers.iter().all(|l| l.name != *n)).unwrap_or_default();
         let color = COLORS.into_iter().find(|c| layers.iter().all(|l| l.color != *c)).unwrap_or(COLORS[layers.len() % COLORS.len()]);
         self.relayer(|d| d.layers.push(Layer { name, color, visible: true }));
         self.active = self.doc().layers.len() - 1;
@@ -512,7 +516,7 @@ impl Opened {
                 &self.scene.base
             }
         };
-        [Some(base), Some(&self.marked).filter(|_| !self.selected.is_empty()), dots]
+        [Some(base), (!self.selected.is_empty()).then_some(&self.marked), dots]
     }
 }
 

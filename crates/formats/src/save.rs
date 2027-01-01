@@ -2,7 +2,7 @@ use acadrust::entities::{Arc, Circle, Ellipse, EntityType, Line, LwPolyline, LwV
 use acadrust::tables::{Layer as DxfLayer, normalize_name};
 use acadrust::types::{Color, DxfVersion, Vector2, Vector3, aci_to_rgb, nearest_aci};
 use acadrust::{CadDocument, DxfWriter};
-use rizak_core::{Document, Pt, Shape, Spline, Vertex};
+use rizak_core::{Document, Pt, Shape, Spline, Vertex, tf, tr};
 use std::collections::HashSet;
 use std::f64::consts::{PI, TAU};
 use std::fs::{self, File, OpenOptions};
@@ -25,12 +25,12 @@ pub fn write_dxf(doc: &Document) -> Result<Vec<u8>, String> {
     let mut size: Option<rizak_core::Bounds> = None;
     out.reserve_entities(doc.objects.len());
     for (i, o) in doc.objects.iter().enumerate() {
-        let layer = names.get(o.layer).ok_or_else(|| format!("Об'єкт {} належить до шару, якого немає в документі.", i + 1))?;
-        let fail = |what: &str| format!("Об'єкт {} на шарі «{}»: {what}.", i + 1, doc.layers[o.layer].name);
+        let layer = names.get(o.layer).ok_or_else(|| tf!("Об'єкт {} належить до шару, якого немає в документі.", i + 1))?;
+        let fail = |what: &str| tf!("Об'єкт {} на шарі «{}»: {}.", i + 1, doc.layers[o.layer].name, what);
         if !o.shape.is_finite() {
-            return Err(fail("зіпсовані координати або розміри, зберегти його неможливо"));
+            return Err(fail(tr("зіпсовані координати або розміри, зберегти його неможливо")));
         }
-        let mut e = entity(&o.shape).map_err(fail)?;
+        let mut e = entity(&o.shape).map_err(|e| fail(tr(e)))?;
         e.common_mut().layer = layer.clone();
         out.add_entity(e).map_err(|e| fail(&e.to_string()))?;
         size = size.into_iter().chain(o.shape.bounds()).reduce(|a, b| a.union(b));
@@ -38,7 +38,7 @@ pub fn write_dxf(doc: &Document) -> Result<Vec<u8>, String> {
     if let Some(b) = size {
         (out.header.model_space_extents_min, out.header.model_space_extents_max) = (xyz(b.min), xyz(b.max));
     }
-    DxfWriter::new(&out).write_to_vec().map_err(|e| format!("Не вдалося записати DXF: {e}"))
+    DxfWriter::new(&out).write_to_vec().map_err(|e| tf!("Не вдалося записати DXF: {}", e))
 }
 
 /// Шари, які у файлі матимуть іншу назву: (у документі, у файлі). Показати людині перед збереженням.
@@ -70,7 +70,7 @@ fn layers(doc: &Document, out: &mut CadDocument) -> Result<Vec<String>, String> 
         if name == "0" {
             layer.handle = zero_handle;
         }
-        out.layers.add(layer).map_err(|e| format!("Шар «{}»: {e}", l.name))?;
+        out.layers.add(layer).map_err(|e| tf!("Шар «{}»: {}", l.name, e))?;
         names.push(name);
     }
     if let Some(zero) = zero.filter(|_| !out.layers.contains("0")) {
@@ -162,7 +162,7 @@ fn spline(s: &Spline) -> Result<EntityType, &'static str> {
 
 /// Запис, після якого файл або новий цілком, або старий цілком.
 pub fn save_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    replace(path, bytes).map_err(|e| format!("Не вдалося зберегти «{}»: {e}", path.display()))
+    replace(path, bytes).map_err(|e| tf!("Не вдалося зберегти «{}»: {}", path.display(), e))
 }
 
 /// Куди справді писати: символьне посилання лишається, міняється файл, на який воно вказує.
@@ -174,13 +174,13 @@ fn follow(path: &Path) -> io::Result<PathBuf> {
         }
         path = path.parent().unwrap_or(Path::new("")).join(fs::read_link(&path)?);
     }
-    Err(io::Error::other("посилання вказують одне на одне"))
+    Err(io::Error::other(tr("посилання вказують одне на одне")))
 }
 
 fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let path = follow(path)?;
     let old = match fs::metadata(&path) {
-        Ok(m) if !m.is_file() => return Err(io::Error::other("це не файл")),
+        Ok(m) if !m.is_file() => return Err(io::Error::other(tr("це не файл"))),
         Ok(m) => {
             // перейменування обійшло б заборону запису, тому перевіряємо її самі
             OpenOptions::new().write(true).open(&path)?;

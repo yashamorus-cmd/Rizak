@@ -4,7 +4,7 @@ use crate::props::setting;
 use crate::text::{count, num};
 use crate::theme;
 use eframe::egui::{self, Button, CollapsingHeader, RichText};
-use rizak_core::{Document, Edited, Order, close_paths, divide, reorder, reverse, round_corners};
+use rizak_core::{Document, Edited, Order, close_paths, divide, reorder, reverse, round_corners, tf, tr};
 use std::sync::Arc;
 
 const CORNERS: [&str; 3] = ["кут", "кути", "кутів"];
@@ -33,7 +33,7 @@ impl Default for Contour {
 
 impl Contour {
     pub fn show(&mut self, ui: &mut egui::Ui, doc: &Arc<Document>, sel: &[usize]) -> Option<Result<Edited, String>> {
-        CollapsingHeader::new("Контур").show_unindented(ui, |ui| self.body(ui, doc, sel)).body_returned.flatten()
+        CollapsingHeader::new(tr("Контур")).show_unindented(ui, |ui| self.body(ui, doc, sel)).body_returned.flatten()
     }
 
     /// Після правки: зауваження стосується нового документа.
@@ -45,13 +45,11 @@ impl Contour {
 
     fn corners(&mut self, doc: &Document, sel: &[usize], chamfer: bool) -> Result<Edited, String> {
         let (edited, done, skipped) = round_corners(doc, sel, self.corner, chamfer)?;
-        let what = if chamfer { "Знято фаску" } else { "Скруглено" };
-        let rest = if skipped > 0 {
-            format!("; пропущено {}: сторони закороткі для {} мм", count(skipped, CORNERS), num(self.corner))
-        } else {
-            String::new()
-        };
-        self.pending = Some((format!("{what}: {}{rest}", count(done, CORNERS)), skipped > 0));
+        let mut text = tf!(if chamfer { "Знято фаску: {}" } else { "Скруглено: {}" }, count(done, CORNERS));
+        if skipped > 0 {
+            text = tf!("{}; пропущено {}: сторони закороткі для {} мм", text, count(skipped, CORNERS), num(self.corner));
+        }
+        self.pending = Some((text, skipped > 0));
         Ok(edited)
     }
 
@@ -60,11 +58,11 @@ impl Contour {
         let mut out = None;
         self.pending = None;
         ui.horizontal(|ui| {
-            setting(ui, "Кут, мм", &mut self.corner, 0.001..=1e6);
-            if ui.button("Скруглити").on_hover_text("Дуга такого радіуса на кутах між прямими").clicked() {
+            setting(ui, tr("Кут, мм"), &mut self.corner, 0.001..=1e6);
+            if ui.button(tr("Скруглити")).on_hover_text(tr("Дуга такого радіуса на кутах між прямими")).clicked() {
                 out = Some(self.corners(doc, sel, false));
             }
-            if ui.button("Фаска").on_hover_text("Стільки мм уздовж кожної сторони").clicked() {
+            if ui.button(tr("Фаска")).on_hover_text(tr("Стільки мм уздовж кожної сторони")).clicked() {
                 out = Some(self.corners(doc, sel, true));
             }
         });
@@ -72,23 +70,23 @@ impl Contour {
             ui.label(RichText::new(text).color(if *warn { p.bad } else { p.good }));
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.add_enabled(sel.len() > 1, Button::new("Розрізати в перетинах")).on_disabled_hover_text("Виберіть щонайменше дві лінії").clicked()
+            if ui.add_enabled(sel.len() > 1, Button::new(tr("Розрізати в перетинах"))).on_disabled_hover_text(tr("Виберіть щонайменше дві лінії")).clicked()
             {
-                out = Some(divide(doc, sel).and_then(|e| if e.doc == **doc { Err("Вибрані лінії не перетинаються.".into()) } else { Ok(e) }));
+                out = Some(divide(doc, sel).and_then(|e| if e.doc == **doc { Err(tr("Вибрані лінії не перетинаються.").into()) } else { Ok(e) }));
             }
-            if ui.button("Замкнути").on_hover_text("З'єднати кінці прямою").clicked() {
+            if ui.button(tr("Замкнути")).on_hover_text(tr("З'єднати кінці прямою")).clicked() {
                 out = Some(close_paths(doc, sel));
             }
-            if ui.button("Змінити напрямок").clicked() {
+            if ui.button(tr("Змінити напрямок")).clicked() {
                 out = Some(reverse(doc, sel));
             }
         });
-        note(ui, "Порядок різання");
+        note(ui, tr("Порядок різання"));
         ui.horizontal_wrapped(|ui| {
             // чотири кнопки зі звичайними полями не вміщаються у вузьку панель
             (ui.spacing_mut().item_spacing.x, ui.spacing_mut().button_padding.x) = (4.0, 8.0);
             for (name, tip, to) in PLACES {
-                if ui.button(name).on_hover_text(tip).clicked() {
+                if ui.button(tr(name)).on_hover_text(tip).clicked() {
                     out = Some(reorder(doc, sel, to));
                 }
             }

@@ -13,6 +13,9 @@ jobs:
       RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
-      - run: rustup toolchain install stable --profile minimal
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
       - run: cargo +stable test --workspace --locked
+      - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable build --release --locked -p rizak

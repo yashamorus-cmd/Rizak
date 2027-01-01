@@ -1,9 +1,9 @@
-use crate::{Level, Report, Units};
+use crate::{Level, Report, Units, units::decimal};
 use acadrust::entities::{EntityType, Insert, Spline as DxfSpline};
 use acadrust::io::dxf::GroupCodeValueType;
 use acadrust::types::{Color, Vector3};
 use acadrust::{CadDocument, DxfReader};
-use rizak_core::{Affine, Document, Layer, Object, Pt, Shape, Spline, Vertex, color_name, pt};
+use rizak_core::{Affine, Document, Layer, Object, Pt, Shape, Spline, Vertex, color_name, pt, tf, tr};
 use std::collections::{HashMap, HashSet};
 use std::f64::consts::TAU;
 use std::io::Cursor;
@@ -34,10 +34,10 @@ pub struct Import {
 impl Import {
     /// Чому розмір варто перепитати в людини; None — усе гаразд.
     pub fn doubt(&self) -> Option<String> {
-        let Some(units) = self.units else { return Some("У файлі не вказано одиниці виміру.".into()) };
+        let Some(units) = self.units else { return Some(tr("У файлі не вказано одиниці виміру.").into()) };
         let b = self.doc.bounds()?;
         let mm = b.width().max(b.height()) * units.to_mm();
-        (!(0.5..=20_000.0).contains(&mm)).then(|| format!("У файлі вказано «{}», але тоді креслення має незвичний розмір: {}.", units.name(), size_text(mm)))
+        (!(0.5..=20_000.0).contains(&mm)).then(|| tf!("У файлі вказано «{}», але тоді креслення має незвичний розмір: {}.", units.name(), size_text(mm)))
     }
     pub fn into_mm(mut self, units: Units) -> (Document, Report) {
         self.doc.scale(units.to_mm());
@@ -46,17 +46,17 @@ impl Import {
 }
 
 fn size_text(mm: f64) -> String {
-    if mm >= 1000.0 { format!("{:.1} м", mm / 1000.0) } else { format!("{mm:.4} мм") }.replace('.', ",")
+    if mm >= 1000.0 { tf!("{} м", decimal(format!("{:.1}", mm / 1000.0))) } else { tf!("{} мм", decimal(format!("{mm:.4}"))) }
 }
 
 pub fn read_dxf(mut bytes: Vec<u8>) -> Result<Import, String> {
     // файл чужий: збій у бібліотеці має стати повідомленням, а не падінням програми
     catch_unwind(AssertUnwindSafe(|| {
         trim(&mut bytes);
-        let src = DxfReader::from_reader(Cursor::new(bytes)).and_then(|r| r.read()).map_err(|e| format!("Не вдалося прочитати DXF: {e}"))?;
+        let src = DxfReader::from_reader(Cursor::new(bytes)).and_then(|r| r.read()).map_err(|e| tf!("Не вдалося прочитати DXF: {}", e))?;
         Ok(Reader::new(&src).run())
     }))
-    .unwrap_or_else(|_| Err("Файл пошкоджено: його не вдалося розібрати.".into()))
+    .unwrap_or_else(|_| Err(tr("Файл пошкоджено: його не вдалося розібрати.").into()))
 }
 
 const BINARY: &[u8] = b"AutoCAD Binary DXF\r\n\x1a\x00";
@@ -204,7 +204,7 @@ fn name(kind: &str) -> String {
         "3DFACE" | "3DSOLID" | "BODY" | "REGION" | "SURFACE" | "MESH" | "POLYFACE_MESH" | "POLYGON_MESH" => "Тривимірний об'єкт",
         _ => return kind.to_owned(),
     };
-    format!("{ua} ({kind})")
+    format!("{} ({kind})", tr(ua))
 }
 
 struct Reader<'a> {
@@ -239,10 +239,10 @@ impl<'a> Reader<'a> {
         let paper = self.src.block_records.iter().filter(|b| b.name.to_ascii_lowercase().starts_with("*paper_space"));
         for e in paper.flat_map(|b| self.src.entities_in_block(&b.name)).filter(|e| !matches!(e, EntityType::Viewport(_) | EntityType::Block(_) | EntityType::BlockEnd(_))) {
             let layer = self.canon(decode(&e.common().layer));
-            self.skip("Об'єкт з аркуша друку, а не з моделі", &layer);
+            self.skip(tr("Об'єкт з аркуша друку, а не з моделі"), &layer);
         }
         for n in self.src.notifications.iter() {
-            self.note(Level::Note, format!("Зауваження читача DXF: {}", n.message), "");
+            self.note(Level::Note, tf!("Зауваження читача DXF: {}", n.message), "");
         }
         self.split_colors();
         self.report.items.sort_by_key(|i| i.level);
@@ -264,7 +264,7 @@ impl<'a> Reader<'a> {
         if self.report.items.len() < MAX_ITEMS {
             self.report.add(level, text, layer);
         } else {
-            self.report.add(level, "Інші зауваження: їх забагато, щоб показати кожне", "");
+            self.report.add(level, tr("Інші зауваження: їх забагато, щоб показати кожне"), "");
         }
     }
 
@@ -309,10 +309,10 @@ impl<'a> Reader<'a> {
             }
             for (i, c) in colors.into_iter().enumerate().filter(|(_, c)| !keeps || *c != base.color) {
                 if added == MAX_COLORS {
-                    self.note(Level::Note, "Кольорів забагато: решту показано кольором шару", &base.name);
+                    self.note(Level::Note, tr("Кольорів забагато: решту показано кольором шару"), &base.name);
                     break;
                 }
-                let title = format!("{} — {}", base.name, color_name(c));
+                let title = format!("{} — {}", base.name, tr(color_name(c)));
                 let name = (1..).map(|n| if n == 1 { title.clone() } else { format!("{title} {n}") }).find(|n| !names.contains(&n.to_lowercase())).unwrap_or_default();
                 names.insert(name.to_lowercase());
                 if i == 0 && !keeps {
@@ -323,7 +323,7 @@ impl<'a> Reader<'a> {
                 place.insert((l, c), self.doc.layers.len());
                 self.doc.layers.push(Layer { name, color: c, visible: base.visible });
             }
-            self.note(Level::Note, "Лінії різних кольорів розкладено по окремих шарах", &base.name);
+            self.note(Level::Note, tr("Лінії різних кольорів розкладено по окремих шарах"), &base.name);
         }
         for (o, c) in self.doc.objects.iter_mut().zip(own) {
             o.layer = place[&(o.layer, c)];
@@ -337,7 +337,7 @@ impl<'a> Reader<'a> {
     fn entities<'e>(&mut self, list: impl Iterator<Item = &'e EntityType>, m: &Affine, parent: Option<&str>) {
         for e in list {
             if self.full() {
-                self.report.add(Level::Skipped, "Креслення завелике: прочитано лише його початок, решту пропущено", "");
+                self.report.add(Level::Skipped, tr("Креслення завелике: прочитано лише його початок, решту пропущено"), "");
                 return;
             }
             self.work += weight(e);
@@ -350,7 +350,7 @@ impl<'a> Reader<'a> {
             match e {
                 EntityType::Insert(i) => self.insert(i, m, &layer),
                 EntityType::Block(_) | EntityType::BlockEnd(_) | EntityType::Seqend(_) => {}
-                _ if e.common().invisible => self.skip("Прихований об'єкт", &layer),
+                _ if e.common().invisible => self.skip(tr("Прихований об'єкт"), &layer),
                 _ => self.leaf(e, m, &layer),
             }
         }
@@ -362,17 +362,17 @@ impl<'a> Reader<'a> {
         }
         let title = decode(&i.block_name);
         let Some(block) = self.src.block_records.get(&i.block_name) else {
-            return self.skip(format!("Блок «{title}» не знайдено у файлі"), layer);
+            return self.skip(tf!("Блок «{}» не знайдено у файлі", title), layer);
         };
         if block.flags.is_xref || block.flags.is_external || !block.xref_path.is_empty() {
-            return self.skip(format!("Блок «{title}» лежить в іншому файлі"), layer);
+            return self.skip(tf!("Блок «{}» лежить в іншому файлі", title), layer);
         }
         if self.stack.contains(&block.name) || self.stack.len() >= MAX_DEPTH {
-            return self.skip(format!("Блок «{title}» містить сам себе"), layer);
+            return self.skip(tf!("Блок «{}» містить сам себе", title), layer);
         }
         let (ocs, tilted) = plane(&i.normal, i.insert_point.z);
         if tilted {
-            self.note(Level::Changed, format!("Блок «{title}» нахилено в просторі: показано вигляд згори"), layer);
+            self.note(Level::Changed, tf!("Блок «{}» нахилено в просторі: показано вигляд згори", title), layer);
         }
         let (cols, rows) = (i.column_count.max(1), i.row_count.max(1));
         let place = *m * ocs * Affine::translate(xy(&i.insert_point)) * Affine::rotate(i.rotation);
@@ -384,7 +384,7 @@ impl<'a> Reader<'a> {
                 let cell = Affine::translate(pt(col as f64 * i.column_spacing, row as f64 * i.row_spacing));
                 self.entities(self.src.entities_in_block(&block.name), &(place * cell * base), Some(layer));
                 if self.full() {
-                    self.report.add(Level::Skipped, "Креслення завелике: прочитано лише його початок, решту пропущено", "");
+                    self.report.add(Level::Skipped, tr("Креслення завелике: прочитано лише його початок, решту пропущено"), "");
                     self.stack.pop();
                     return;
                 }
@@ -415,7 +415,7 @@ impl<'a> Reader<'a> {
             EntityType::LwPolyline(p) => {
                 let v: Vec<_> = p.vertices.iter().map(|v| Vertex { p: pt(v.location.x, v.location.y), bulge: v.bulge }).collect();
                 if p.constant_width != 0.0 || p.vertices.iter().any(|v| v.start_width != 0.0 || v.end_width != 0.0) {
-                    self.note(Level::Changed, "Товсту ламану замінено на її середню лінію", layer);
+                    self.note(Level::Changed, tr("Товсту ламану замінено на її середню лінію"), layer);
                 }
                 (Some(Shape::Path { v, closed: p.is_closed }), plane(&p.normal, p.elevation), false)
             }
@@ -423,7 +423,7 @@ impl<'a> Reader<'a> {
                 // керівні точки згладженої ламаної — не частина контуру
                 let v: Vec<_> = p.vertices.iter().filter(|v| v.flags.bits() & 16 == 0).map(|v| Vertex { p: xy(&v.location), bulge: v.bulge }).collect();
                 if p.start_width != 0.0 || p.end_width != 0.0 || p.vertices.iter().any(|v| v.start_width != 0.0 || v.end_width != 0.0) {
-                    self.note(Level::Changed, "Товсту ламану замінено на її середню лінію", layer);
+                    self.note(Level::Changed, tr("Товсту ламану замінено на її середню лінію"), layer);
                 }
                 (Some(Shape::Path { v, closed: p.flags.is_closed() }), plane(&p.normal, p.elevation), false)
             }
@@ -447,10 +447,10 @@ impl<'a> Reader<'a> {
         let m = *m * ocs;
         let shapes = shape.filter(Shape::is_finite).map(|s| s.transform(&m)).unwrap_or_default();
         if shapes.is_empty() || !shapes.iter().all(Shape::is_finite) {
-            return self.skip(format!("{}: зіпсовані координати", e.as_entity().entity_type()), layer);
+            return self.skip(tf!("{}: зіпсовані координати", e.as_entity().entity_type()), layer);
         }
         if tilted || z {
-            self.note(Level::Changed, "Об'єкт нахилено в просторі: показано вигляд згори", layer);
+            self.note(Level::Changed, tr("Об'єкт нахилено в просторі: показано вигляд згори"), layer);
         }
         self.report.seen += 1;
         self.report.imported += 1;
@@ -463,7 +463,7 @@ impl<'a> Reader<'a> {
     fn spline(&mut self, s: &DxfSpline, layer: &str) -> Option<Shape> {
         let points = |v: &[Vector3]| v.iter().map(xy).collect::<Vec<_>>();
         if s.control_points.is_empty() {
-            self.note(Level::Changed, "Криву записано лише точками: форму між ними відновлено", layer);
+            self.note(Level::Changed, tr("Криву записано лише точками: форму між ними відновлено"), layer);
             return Spline::through(&points(&s.fit_points), Some(xy(&s.begin_tangent)), Some(xy(&s.end_tangent))).map(Shape::Spline);
         }
         let same = s.weights.windows(2).all(|w| w[0] == w[1]);
