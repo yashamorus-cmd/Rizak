@@ -545,7 +545,8 @@ mod tests {
         assert!(t.start().orphans.is_empty(), "живе вікно не чіпаємо");
         drop(alive);
         let mut next = t.start();
-        assert_eq!(next.orphans[0].path.as_deref(), Some(Path::new("/тека/два\nрядки.dxf")));
+        // на Windows до шляху додається диск
+        assert_eq!(next.orphans[0].path, std::path::absolute("/тека/два\nрядки.dxf").ok());
         assert!(t.start().orphans.is_empty(), "двоє не питають про те саме");
         next.skip();
         let mut next = t.start();
@@ -622,7 +623,7 @@ mod tests {
         assert_eq!(w.opened().title(), "● рамка.dxf — Rizak");
         // оригінал мовчки не замінюється
         assert!(w.opened().saved_to.is_none());
-        assert_eq!(w.opened().suggested(), Path::new("/тека/рамка — Rizak.dxf"));
+        assert_eq!(w.opened().suggested(), std::path::absolute("/тека/рамка — Rizak.dxf").unwrap());
         w.opened().undo();
         assert!(w.opened().dirty(), "скасувати до «збереженого» нічого");
         w.frame(vec![]);

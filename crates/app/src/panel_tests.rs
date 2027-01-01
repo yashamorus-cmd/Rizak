@@ -154,6 +154,7 @@ fn nesting_fills_sheets_and_undoes_exactly() {
     w.app.run(&w.ctx.clone(), Cmd::All);
     w.key(NONE, Key::ArrowRight);
     assert!(w.opened().laid.layout.is_some() && !w.opened().laid.fresh, "після правки числа застарілі, а рамки лишаються");
+    w.settle(); // фонова робота після правки міняє висоту панелі, і кнопка втекла б з-під курсора
     w.press("Прибрати рамки");
     assert!(w.opened().laid.layout.is_none());
 }

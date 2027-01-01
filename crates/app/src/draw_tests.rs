@@ -796,8 +796,10 @@ fn desk_is_remembered() {
     assert_eq!(std::fs::read(file.with_extension("txt.bak")).unwrap(), [0xff, 0x00, b'=', 0xfe]);
     let _ = std::fs::remove_dir_all(&dir);
     // файл недоступний: людина знає про це одразу, розмір діє, але нічого не пишеться
-    let mut w = start(std::path::Path::new("/dev/null/settings.txt"));
+    std::fs::create_dir_all(&file).unwrap(); // тека на місці файла не читається на жодній системі
+    let mut w = start(&file);
     assert!(w.app.error.take().is_some_and(|e| e.contains("не запам'ятаються")));
     w.fill("Ширина поля", "50");
     assert!(w.app.canvas.set.desk.width == 50.0 && w.app.error.is_none());
+    let _ = std::fs::remove_dir_all(&dir);
 }
