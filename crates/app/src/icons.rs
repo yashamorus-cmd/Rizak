@@ -220,6 +220,7 @@ pub fn button(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, enabled: bo
 
 /// Те саме, але з повною відповіддю: щоб прикріпити до кнопки меню.
 pub fn show(ui: &mut egui::Ui, icon: Icon, label: &str, tip: &str, enabled: bool, on: bool) -> Response {
+    let tip = &*crate::text::keys(tip);
     let draw = |ui: &mut egui::Ui| -> Response {
         let p = theme::of(ui);
         let text = (!label.is_empty()).then(|| ui.painter().layout_no_wrap(label.into(), TextStyle::Button.resolve(ui.style()), p.text));

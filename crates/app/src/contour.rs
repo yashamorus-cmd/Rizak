@@ -86,7 +86,7 @@ impl Contour {
             // чотири кнопки зі звичайними полями не вміщаються у вузьку панель
             (ui.spacing_mut().item_spacing.x, ui.spacing_mut().button_padding.x) = (4.0, 8.0);
             for (name, tip, to) in PLACES {
-                if ui.button(tr(name)).on_hover_text(tip).clicked() {
+                if ui.button(tr(name)).on_hover_text(&*crate::text::keys(tip)).clicked() {
                     out = Some(reorder(doc, sel, to));
                 }
             }

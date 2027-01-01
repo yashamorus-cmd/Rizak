@@ -88,7 +88,7 @@ impl App {
                     ui.end_row();
                 }
             });
-            ui.label(RichText::new(tr("Скасувати можна через Ctrl+Z.")).color(theme::of(ui).weak));
+            ui.label(RichText::new(&*crate::text::keys(tr("Скасувати можна через Ctrl+Z."))).color(theme::of(ui).weak));
             ui.horizontal(|ui| {
                 let yes = self.primary(ui, tr("Застосувати"), true);
                 (ui.button(tr("Скасувати")).clicked() || yes).then_some(yes)

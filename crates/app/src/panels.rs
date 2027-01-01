@@ -202,7 +202,7 @@ impl App {
             match item {
                 None => drop(ui.separator()),
                 Some((name, keys, on, c)) => {
-                    if ui.add_enabled(on, Button::new(name).shortcut_text(keys)).clicked() {
+                    if ui.add_enabled(on, Button::new(name).shortcut_text(&*crate::text::keys(keys))).clicked() {
                         cmd = Some(c);
                         ui.close();
                     }

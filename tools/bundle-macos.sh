@@ -21,6 +21,10 @@ chmod 755 "$app/Contents/MacOS/rizak"
 cp assets/rizak.icns "$app/Contents/Resources/rizak.icns"
 cp LICENSE THIRD-PARTY.txt "$app/Contents/Resources/"
 sed "s|@VERSION@|$version|g" assets/Info.plist > "$app/Contents/Info.plist"
+# Підпис «для себе» (без сертифіката): без нього macOS 11+ відмовляє словами «немає привілеїв відкрити програму».
+# Попередження про невідомого розробника лишається — його знімає лише платний сертифікат Apple.
+codesign --force --deep --sign - "$app"
+codesign --verify --deep --strict "$app"
 # ditto зберігає права й будову .app; звичайний zip її псує
 ditto -c -k --keepParent "$app" "dist/rizak-$version-macos.zip"
 echo "Архів: dist/rizak-$version-macos.zip"

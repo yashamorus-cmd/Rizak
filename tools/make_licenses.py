@@ -27,7 +27,7 @@ RULE = "=" * 78
 
 
 def cargo(*args):
-    return subprocess.run(["cargo", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
+    return subprocess.run(["cargo", *args], cwd=ROOT, check=True, capture_output=True, encoding="utf-8").stdout  # без цього Windows читає вивід у своєму кодуванні
 
 
 def used():

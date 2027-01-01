@@ -13,6 +13,16 @@ pub fn num(v: f64) -> String {
     }
 }
 
+/// Сполучення клавіш у підказці так, як вони звуться на цій системі: на Mac замість Ctrl — Cmd.
+/// У тестах — як написано: вони шукають кнопки за назвами з «Ctrl».
+pub fn keys(text: &str) -> std::borrow::Cow<'_, str> {
+    if cfg!(all(target_os = "macos", not(test))) { mac_keys(text).into() } else { text.into() }
+}
+
+pub fn mac_keys(text: &str) -> String {
+    text.replace("Ctrl+", "Cmd+")
+}
+
 /// Відсотки: одного знака після коми досить.
 pub fn percent(v: f64) -> String {
     num((v * 10.0).round() / 10.0)

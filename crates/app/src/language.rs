@@ -136,6 +136,12 @@ mod tests {
     }
 
     #[test]
+    fn keys_are_named_as_on_a_mac() {
+        assert_eq!(crate::text::mac_keys("Зберегти як… (Ctrl+Shift+S)"), "Зберегти як… (Cmd+Shift+S)");
+        assert_eq!(crate::text::keys("Зберегти (Ctrl+S)"), "Зберегти (Ctrl+S)", "у тестах назви кнопок не міняються");
+    }
+
+    #[test]
     fn numbers_follow_the_language() {
         assert_eq!(crate::text::num(0.5), "0,5");
         rizak_core::set_lang(Lang::En);
