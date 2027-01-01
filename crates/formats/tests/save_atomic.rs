@@ -59,6 +59,21 @@ fn keeps_links_and_rights() {
     assert!(save_atomic(&d.join("loop"), b"x").is_err());
 }
 
+/// Так поводиться macOS: вибраний файл писати можна, а створити поруч тимчасовий — ні.
+#[cfg(unix)]
+#[test]
+fn writes_where_neighbours_are_forbidden() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = dir("forbidden");
+    let f = d.join("a.dxf");
+    fs::write(&f, "old and longer").unwrap();
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o555)).unwrap();
+    let (saved, fresh) = (save_atomic(&f, b"new"), save_atomic(&d.join("b.dxf"), b"x"));
+    fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(saved.is_ok() && fresh.is_err(), "{saved:?} {fresh:?}");
+    assert_eq!((fs::read(&f).unwrap(), count(&d)), (b"new".to_vec(), 1));
+}
+
 /// Диск «закінчується» посеред запису: обмеження розміру файла задає оболонка, пише окремий процес.
 #[cfg(target_os = "linux")]
 #[test]

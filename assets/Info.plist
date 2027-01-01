@@ -20,6 +20,14 @@
 	<string>@VERSION@</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>10.12</string>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>Щоб відкривати й зберігати креслення на робочому столі.</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Щоб відкривати й зберігати креслення в теці «Документи».</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>Щоб відкривати й зберігати креслення в теці «Завантаження».</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>Щоб записувати файли для станка на флешку.</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 </dict>

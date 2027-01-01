@@ -5,6 +5,7 @@ pub const EN: &[(&str, &str)] = &[
     ("Розгорнути вікно", "Maximize window"),
     ("Згорнути вікно", "Minimize window"),
     ("На весь екран", "Full screen"),
+    ("Вийти", "Quit"),
     // app.rs
     ("Не вдалося відкрити «{}»: {}", "Could not open “{}”: {}"),
     ("Файл більший за 1 ГБ.", "The file is larger than 1 GB."),

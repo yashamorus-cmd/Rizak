@@ -190,7 +190,11 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
         Err(e) => return Err(e),
     };
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
-    let (file, temp) = temp_file(dir)?;
+    let (file, temp) = match temp_file(dir) {
+        // macOS може дозволити лише вибраний файл, а не сусідні в тій самій теці («Робочий стіл», «Документи»)
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => return overwrite(&path, bytes, old.is_some()),
+        made => made?,
+    };
     let done = fill(file, bytes, old.as_ref()).and_then(|()| fs::rename(&temp, &path));
     if done.is_err() {
         let _ = fs::remove_file(&temp);
@@ -200,6 +204,29 @@ fn replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(unix)]
     let _ = File::open(dir).and_then(|d| d.sync_all());
     Ok(())
+}
+
+/// Запис просто у файл, коли поруч нічого створити не можна. Не вдалося — повертаємо, що було.
+fn overwrite(path: &Path, bytes: &[u8], exists: bool) -> io::Result<()> {
+    let before = if exists { Some(fs::read(path)?) } else { None };
+    let mut file = OpenOptions::new().write(true).create(true).truncate(true).open(path)?;
+    let done = file.write_all(bytes).and_then(|()| settle(&file));
+    if done.is_err() {
+        let _ = match before {
+            Some(old) => fs::write(path, old),
+            None => fs::remove_file(path),
+        };
+    }
+    done
+}
+
+/// Дочекатися, поки файл справді ляже на диск. Деякі флешки й мережеві теки на macOS такого запиту
+/// не знають (EINVAL, ENOTTY, ENOTSUP) — файл там уже записано, тож це не помилка.
+fn settle(file: &File) -> io::Result<()> {
+    match file.sync_all() {
+        Err(e) if cfg!(target_os = "macos") && matches!(e.raw_os_error(), Some(22 | 25 | 45)) => Ok(()),
+        done => done,
+    }
 }
 
 fn temp_file(dir: &Path) -> io::Result<(File, PathBuf)> {
@@ -228,5 +255,5 @@ fn fill(mut file: File, bytes: &[u8], old: Option<&fs::Metadata>) -> io::Result<
         }
     }
     file.write_all(bytes)?;
-    file.sync_all()
+    settle(&file)
 }

@@ -78,6 +78,7 @@ fn title(cmd: Cmd) -> &'static str {
         Cmd::Snaps => tr("Прив'язки"),
         Cmd::Help => tr("Довідка"),
         Cmd::Fullscreen => tr("На весь екран"),
+        Cmd::Quit => tr("Вийти"),
         Cmd::Delete => tr("Видалити"),
         Cmd::Duplicate => tr("Дублювати"),
         Cmd::Copy => tr("Копіювати"),

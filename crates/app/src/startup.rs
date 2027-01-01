@@ -103,6 +103,14 @@ fn options(samples: u16) -> eframe::NativeOptions {
             .with_decorations(!crate::window::OWN_FRAME),
         ..Default::default()
     };
+    // «Вийти» з готового меню winit обриває програму, не питаючи про незбережене; без нього Cmd+Q — наша команда
+    #[cfg(target_os = "macos")]
+    {
+        use eframe::egui_glow::egui_winit::winit::platform::macos::EventLoopBuilderExtMacOS;
+        options.event_loop_builder = Some(Box::new(|builder| {
+            builder.with_default_menu(false);
+        }));
+    }
     #[cfg(debug_assertions)]
     if std::env::var_os("RIZAK_NO_VSYNC").is_some() {
         options.glow_options.vsync = false; // для вимірювання швидкості

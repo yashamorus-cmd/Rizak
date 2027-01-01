@@ -64,11 +64,12 @@ pub enum Cmd {
     Order(Order),
     Help,
     Fullscreen,
+    Quit,
 }
 
 const SHIFT_CTRL: Modifiers = Modifiers { shift: true, ..Modifiers::COMMAND };
 /// consume_key не зважає на зайвий Shift, тому сполучення з ним — першими.
-pub const KEYS: [(Modifiers, Key, Cmd); 32] = [
+pub const KEYS: [(Modifiers, Key, Cmd); 34] = [
     (Modifiers::NONE, Key::F1, Cmd::Help),
     (Modifiers::NONE, Key::F11, Cmd::Fullscreen),
     (SHIFT_CTRL, Key::G, Cmd::Ungroup),
@@ -90,10 +91,13 @@ pub const KEYS: [(Modifiers, Key, Cmd); 32] = [
     (Modifiers::COMMAND, Key::Z, Cmd::Undo),
     (Modifiers::COMMAND, Key::Y, Cmd::Redo),
     (Modifiers::COMMAND, Key::O, Cmd::Open),
+    (Modifiers::COMMAND, Key::Q, Cmd::Quit),
     (Modifiers::COMMAND, Key::A, Cmd::All),
     (Modifiers::NONE, Key::F, Cmd::Fit),
     (Modifiers::NONE, Key::Escape, Cmd::Escape),
     (Modifiers::NONE, Key::Delete, Cmd::Delete),
+    // на клавіатурах Mac окремої Delete немає: «delete» там надсилає Backspace
+    (Modifiers::NONE, Key::Backspace, Cmd::Delete),
     (Modifiers::NONE, Key::F3, Cmd::Snaps),
     (Modifiers::NONE, Key::F5, Cmd::Preview),
     (Modifiers::NONE, Key::B, Cmd::Node(NodeAct::Break)),
@@ -114,7 +118,7 @@ fn shortcut(ctx: &egui::Context, typing: bool) -> Option<Cmd> {
             egui::Event::Paste(_) => Some(Cmd::Paste),
             _ => None,
         });
-        let key = KEYS.iter().filter(|k| !typing || matches!(k.2, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::Help | Cmd::Fullscreen)).find(|k| i.consume_key(k.0, k.1)).map(|k| k.2);
+        let key = KEYS.iter().filter(|k| !typing || matches!(k.2, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::Help | Cmd::Fullscreen | Cmd::Quit)).find(|k| i.consume_key(k.0, k.1)).map(|k| k.2);
         let letters = !typing && !i.modifiers.any();
         clip.or(key).or_else(|| TOOLS.iter().find(|t| letters && i.consume_key(Modifiers::NONE, t.key)).map(|t| Cmd::Tool(t.tool)))
     })
@@ -466,6 +470,7 @@ impl App {
             (Cmd::Snaps, _) => self.canvas.set.snaps = !self.canvas.set.snaps,
             (Cmd::Help, _) => self.help.open(crate::help::Page::Keys),
             (Cmd::Fullscreen, _) => crate::window::toggle_fullscreen(ctx),
+            (Cmd::Quit, _) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             (Cmd::All, Some(o)) => o.select_all(),
             (Cmd::Fit, Some(o)) => o.view = None,
             (Cmd::Preview, Some(_)) => self.toggle_preview(),
@@ -707,7 +712,7 @@ impl App {
             egui::Panel::right("side").frame(bar.inner_margin(0)).default_size(330.0).size_range(270.0..=520.0).show(ui, |ui| cmd = self.side(ui).or(cmd));
         }
         // у перегляді креслення не правлять: невидима зміна пішла б у різ
-        if let Some(c) = cmd.filter(|c| !watching || matches!(c, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::Fit | Cmd::Preview | Cmd::Escape | Cmd::Help | Cmd::Fullscreen)) {
+        if let Some(c) = cmd.filter(|c| !watching || matches!(c, Cmd::New | Cmd::Open | Cmd::Save | Cmd::SaveAs | Cmd::Fit | Cmd::Preview | Cmd::Escape | Cmd::Help | Cmd::Fullscreen | Cmd::Quit)) {
             self.run(&ctx, c);
         }
         self.refresh_route(&ctx);
@@ -870,6 +875,26 @@ mod tests {
         w.opened().view = Some(crate::scene::View { center: rizak_core::pt(9.0, 9.0), zoom: 9.0 });
         w.key(Modifiers::NONE, Key::F);
         assert!(w.opened().view.unwrap().zoom != 9.0);
+    }
+
+    #[test]
+    fn backspace_deletes_but_not_while_typing_a_size() {
+        let mut w = Window::with(opened());
+        let all = w.opened().doc().objects.len();
+        w.key(CTRL, Key::A);
+        w.key(Modifiers::NONE, Key::Backspace);
+        assert!(all > 0 && w.opened().doc().objects.is_empty(), "на Mac «delete» — це Backspace");
+        w.key(CTRL, Key::Z);
+        assert_eq!(w.opened().doc().objects.len(), all);
+    }
+
+    #[test]
+    fn quit_goes_through_the_same_question() {
+        let mut w = Window::with(opened());
+        let quit = egui::Event::Key { key: Key::Q, physical_key: Some(Key::Q), pressed: true, repeat: false, modifiers: CTRL };
+        let out = w.frame(vec![egui::Event::ModifiersChanged(CTRL), quit]);
+        // саме Close, а не вихід із процесу: його перехоплює `closing`
+        assert!(out.viewport_output.values().any(|v| v.commands.contains(&egui::ViewportCommand::Close)));
     }
 
     #[test]
