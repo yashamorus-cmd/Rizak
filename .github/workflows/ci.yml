@@ -1,16 +1,24 @@
 name: Перевірка
-on: [push, pull_request]
+# Мітки тут не перевіряємо: їхній коміт уже перевірено в гілці, а машини Mac потрібні «Випуску».
+on:
+  push:
+    branches: ['**']
+  pull_request:
 permissions:
   contents: read
+# новий push у ту саму гілку робить попередню перевірку непотрібною
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  RUSTFLAGS: -D warnings
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    env:
-      RUSTFLAGS: -D warnings
     steps:
       - uses: actions/checkout@v4
         with:
@@ -19,3 +27,17 @@ jobs:
       - run: cargo +stable test --workspace --locked
       - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo +stable build --release --locked -p rizak
+  # Машин Mac у GitHub бракує, тож першим її має отримати «Випуск», а тести йдуть після решти.
+  # Остаточної збірки тут немає: її робить «Випуск».
+  macos:
+    needs: test
+    # помилка на Windows чи Linux не привід пропускати Mac
+    if: ${{ !cancelled() }}
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --component clippy
+      - run: cargo +stable test --workspace --locked
+      - run: cargo +stable clippy --workspace --all-targets --locked -- -D warnings

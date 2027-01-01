@@ -1,15 +1,33 @@
 name: Випуск
 # Мітка v* збирає програму для трьох систем і складає ЧЕРНЕТКУ випуску: опублікувати її має людина.
 # Ручний запуск (Actions → «Випуск» → Run workflow) лише збирає: готові файли лежать у розділі Artifacts цього запуску.
+# Лише для Mac: gh workflow run release.yml --ref main -f system=macos
+# Якщо машини Mac довго немає, можна паралельно спробувати іншу: додати -f mac_runner=macos-26-intel
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      system:
+        description: Для якої системи збирати
+        type: choice
+        options: [all, macos, windows, linux]
+        default: all
+      mac_runner:
+        description: На якій машині Mac (програма однакова — для Apple й Intel)
+        type: choice
+        options: [macos-latest, macos-26-intel]
+        default: macos-latest
 # збирання — лише з правом читати: право писати має тільки остання задача, яка нічого не збирає
 permissions:
   contents: read
+# Повторний ручний запуск із тим самим вибором замінює попередній; випуск за міткою не переривається ніколи.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}-${{ inputs.system }}-${{ inputs.mac_runner }}
+  cancel-in-progress: ${{ github.event_name == 'workflow_dispatch' }}
 jobs:
   linux:
+    if: github.event_name == 'push' || inputs.system == 'all' || inputs.system == 'linux'
     # старіша система — старіша libc: програма запуститься й на неновому Linux
     runs-on: ubuntu-22.04
     steps:
@@ -26,6 +44,7 @@ jobs:
             dist/*.deb
           if-no-files-found: error
   windows:
+    if: github.event_name == 'push' || inputs.system == 'all' || inputs.system == 'windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -51,12 +70,26 @@ jobs:
           path: dist/*.zip
           if-no-files-found: error
   macos:
-    runs-on: macos-latest
+    if: github.event_name == 'push' || inputs.system == 'all' || inputs.system == 'macos'
+    # за міткою вибору немає — тоді звичайна машина
+    runs-on: ${{ inputs.mac_runner || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal && rustup default stable && rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - id: rust
+        run: echo "version=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_OUTPUT"
+      # Чужі бібліотеки — більша частина збирання, тож пробні запуски беруть їх готовими. Код Rizak збирається щоразу:
+      # файли з checkout новіші за кеш. Випуск за міткою кешу не бере — він завжди чистий.
+      - if: github.event_name == 'workflow_dispatch'
+        uses: actions/cache@v6
+        with:
+          path: target
+          # у скрипті записано найстарішу macOS, а cargo її зміни в готових бібліотеках не помітить — тому він теж у ключі
+          key: bundle-macos-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('tools/bundle-macos.sh', '.cargo/config.toml') }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml') }}
+          restore-keys: |
+            bundle-macos-${{ runner.arch }}-${{ steps.rust.outputs.version }}-${{ hashFiles('tools/bundle-macos.sh', '.cargo/config.toml') }}-
       - run: tools/bundle-macos.sh
       - uses: actions/upload-artifact@v4
         with:
