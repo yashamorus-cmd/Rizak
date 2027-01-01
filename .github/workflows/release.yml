@@ -56,14 +56,14 @@ jobs:
       - run: cargo build --release --locked -p rizak
       - name: Архів
         shell: pwsh
-        env:
-          TAG: ${{ github.ref_name }}
         run: |
-          $version = $env:TAG.TrimStart("v")
-          $dir = "dist/rizak-$version-windows-x86_64"
-          New-Item -ItemType Directory -Force $dir | Out-Null
-          Copy-Item target/release/rizak.exe, LICENSE, THIRD-PARTY.txt, README.md $dir
-          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+          # версія — з Cargo, а не з назви мітки: ручний запуск іде з гілки, і архів звався «rizak-main-…»
+          $version = ((cargo metadata --format-version 1 --no-deps --locked | ConvertFrom-Json).packages | Where-Object { $_.name -eq "rizak" }).version
+          if (-not $version) { throw "не вдалося дізнатися версію" }
+          # тека в архіві без версії: нова версія розпаковується поверх старої, і ярлик лишається чинним
+          New-Item -ItemType Directory -Force dist/Rizak | Out-Null
+          Copy-Item target/release/rizak.exe, LICENSE, THIRD-PARTY.txt, README.md dist/Rizak
+          Compress-Archive -Path dist/Rizak -DestinationPath "dist/rizak-$version-windows-x86_64.zip"
       - uses: actions/upload-artifact@v4
         with:
           name: windows

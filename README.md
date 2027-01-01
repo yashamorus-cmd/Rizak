@@ -7,43 +7,43 @@
 **Стан: рання розробка, версії 0.1 ще немає.** Найбільше перевірено на Linux; на macOS 11 програма запускається, решту ще перевіряємо; на справжньому комп'ютері з Windows не перевірено.
 
 ## Встановлення
-Готові файли — на сторінці [Releases](https://github.com/yashamorus-cmd/Rizak/releases). Поки там лише пробна збірка для macOS; файли для Linux і Windows з'являться разом із випуском, а до того програму можна [зібрати з коду](#збирання).
+Вставте команду в термінал — програма завантажиться, встановиться й з'явиться в меню. Та сама команда оновлює її.
+Це пробні збірки, не підписані.
 
-### macOS
-Файл `rizak-…-macos.zip`, один для процесорів Intel і Apple.
-1. Розпакуйте подвійним клацанням і перетягніть `Rizak.app` у «Програми».
-2. Перший раз відкривайте правим клацанням → «Відкрити» → «Відкрити»: програму не підписано сертифікатом Apple, тому звичайне подвійне клацання macOS зупинить. На macOS 15 і новіших: спробуйте відкрити, а тоді «Системні параметри» → «Приватність і безпека» → «Усе одно відкрити».
-3. Якщо macOS пише, що немає привілеїв або що програму пошкоджено, вставте в «Термінал» і відкрийте ще раз:
-   ```
-   xattr -cr /Applications/Rizak.app
-   ```
-
-Оновити — замінити `Rizak.app` новим. Видалити — перетягнути його в «Смітник».
-
-### Linux
-**Ubuntu 22.04, Debian 12, Mint 21 і новіші** — файл `rizak_…_amd64.deb`. У теці, куди його завантажено:
+**macOS** (10.12 і новіші, Intel і Apple) — у «Термінал»:
 ```
-sudo apt install ./rizak_*_amd64.deb
+curl -fL -o /tmp/rizak.zip https://github.com/yashamorus-cmd/Rizak/releases/download/proba-3/rizak-0.1.0-macos.zip && rm -rf /Applications/Rizak.app && ditto -xk /tmp/rizak.zip /Applications && open /Applications/Rizak.app
 ```
-Видалити: `sudo apt remove rizak`.
 
-**Інші системи** (потрібна libc 2.35 або новіша) — файл `rizak-…-linux-x86_64.tar.gz`. Права адміністратора не потрібні:
+**Linux** — Ubuntu 22.04, Debian 12, Mint 21 і новіші:
 ```
-tar xf rizak-*-linux-x86_64.tar.gz
-cd rizak-*-linux-x86_64
-./install.sh
+curl -fLO https://github.com/yashamorus-cmd/Rizak/releases/download/proba-3/rizak_0.1.0_amd64.deb && sudo apt install ./rizak_0.1.0_amd64.deb
 ```
-Rizak з'явиться в меню програм. Щоб видалити його, приберіть три файли, які `install.sh` назве наприкінці.
+Інші системи з libc 2.35 або новішою, без прав адміністратора:
+```
+curl -fL https://github.com/yashamorus-cmd/Rizak/releases/download/proba-3/rizak-0.1.0-linux-x86_64.tar.gz | tar xz && rizak-0.1.0-linux-x86_64/install.sh
+```
 
-### Windows
-Файл `rizak-…-windows-x86_64.zip`, Windows 10 або новіша, 64-бітна.
-1. Клацніть архів правою кнопкою → «Видобути все» і покладіть теку туди, де вона лишиться, наприклад у «Документи».
-2. Запустіть `rizak.exe`. Встановлювати нічого не треба.
-3. Якщо з'явиться синє вікно «Windows захистила ваш ПК» — «Докладніше» → «Усе одно виконати»: програму не підписано.
+**Windows** (10 і новіші, 64 біти) — у PowerShell. На справжньому комп'ютері ще не перевірено.
+```
+curl.exe -fL -o "$env:TEMP\rizak.zip" https://github.com/yashamorus-cmd/Rizak/releases/download/proba-3/rizak-0.1.0-windows-x86_64.zip
+Expand-Archive -Force "$env:TEMP\rizak.zip" "$env:LOCALAPPDATA\Programs"
+$s = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Rizak.lnk"); $s.TargetPath = "$env:LOCALAPPDATA\Programs\Rizak\rizak.exe"; $s.Save()
+& "$env:LOCALAPPDATA\Programs\Rizak\rizak.exe"
+```
 
-Щоб був ярлик, клацніть `rizak.exe` правою кнопкою й закріпіть його в меню «Пуск». Видалити — стерти теку.
-
-Налаштування лежать окремо й після видалення програми лишаються: `~/.config/rizak` на Linux, `%APPDATA%\rizak` на Windows, `~/Library/Application Support/rizak` на macOS.
+**Видалити**
+```
+# macOS
+rm -rf /Applications/Rizak.app
+# Linux, пакунок .deb
+sudo apt remove rizak
+# Linux, архів
+rm ~/.local/bin/rizak ~/.local/share/applications/rizak.desktop ~/.local/share/icons/hicolor/scalable/apps/rizak.svg
+# Windows (PowerShell)
+Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Rizak", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Rizak.lnk"
+```
+Налаштування лишаються: `~/.config/rizak` на Linux, `%APPDATA%\rizak` на Windows, `~/Library/Application Support/rizak` на macOS.
 
 ## Що вміє
 - **Формати:** відкриває й зберігає DXF, SVG і PLT (HPGL); відкриває PDF, зокрема окрему сторінку.
