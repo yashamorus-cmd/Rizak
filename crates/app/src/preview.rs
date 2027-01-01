@@ -7,7 +7,7 @@ use crate::props::{anchors, side_name};
 use crate::scene::{Mesh, touches};
 use crate::theme::{self, Palette};
 use eframe::egui::{self, Align, Align2, Color32, Key, Layout, Modifiers, Popup, Pos2, Rect, Shape, Slider, Stroke, StrokeKind, WidgetInfo, pos2, vec2};
-use rizak_core::{Anchor, Bounds, Document, LaserMode, LayerJob, Pt, Task, pt, task};
+use rizak_core::{Anchor, Bounds, Document, LaserMode, LayerJob, Leads, Pt, Task, pt, task};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -134,16 +134,29 @@ impl App {
     /// Що робити з кожним шаром. Без роботи, сховане й вимкнене людиною — нічого.
     pub fn layer_jobs(&self) -> Vec<Option<LayerJob>> {
         let Some(o) = &self.opened else { return vec![] };
-        let job = |(l, on): (&rizak_core::Layer, &bool)| {
+        self.all_jobs().into_iter().zip(self.sent()).zip(&o.visible).map(|((job, sent), on)| job.filter(|_| sent && *on)).collect()
+    }
+
+    /// Чи не вимкнула людина вивід кольору кожного шару.
+    fn sent(&self) -> Vec<bool> {
+        self.opened.as_ref().map_or(vec![], |o| o.doc().layers.iter().map(|l| !self.jobs.skipped(l.color)).collect())
+    }
+
+    /// Що робив би верстат із кожним шаром, якби його виводили. Без роботи — нічого.
+    fn all_jobs(&self) -> Vec<Option<LayerJob>> {
+        let Some(o) = &self.opened else { return vec![] };
+        let job = |l: &rizak_core::Layer| {
             let job = self.jobs.of(l.color);
-            if !on || self.jobs.skipped(l.color) || matches!(job, Job::Frame | Job::None) {
+            if matches!(job, Job::Frame | Job::None) {
                 return None;
             }
             let ready = self.materials.mode(job).and_then(|m| m.ready().ok());
             let mode = ready.map(|m| LaserMode { power: m.power, min_power: m.min, speed: m.speed, passes: m.passes, air: m.air });
-            Some(LayerJob { mode, turn: self.jobs.turn(l.color).unwrap_or(u32::MAX), through: job == Job::Cut })
+            // відхід є лише там, де ріжуть наскрізь
+            let leads = if job == Job::Cut { self.leads.leads() } else { Leads::default() };
+            Some(LayerJob { mode, turn: self.jobs.turn(l.color).unwrap_or(u32::MAX), through: job == Job::Cut, leads })
         };
-        o.doc().layers.iter().zip(&o.visible).map(job).collect()
+        o.doc().layers.iter().map(job).collect()
     }
 
     /// Непорожні шари, які не потраплять у завдання: колір, чому, скільки фігур.
@@ -176,10 +189,11 @@ impl App {
     fn source(&self) -> Option<Source> {
         let o = self.opened.as_ref()?;
         let desk = &self.canvas.set.desk;
+        // різ, якого зараз не виводимо, іде в завдання схованим: за ним ядро бачить, де деталь, а де отвір
         Some(Source {
             doc: o.doc().clone(),
-            visible: o.visible.clone(),
-            layers: self.layer_jobs(),
+            visible: o.visible.iter().zip(self.sent()).map(|(on, sent)| *on && sent).collect(),
+            layers: self.all_jobs(),
             field: desk.show.then(|| pt(desk.width, desk.height)),
             anchor: self.preview.anchor,
         })
@@ -320,6 +334,10 @@ impl App {
                 }
                 if r.task.dots > 0 {
                     ui.colored_label(p.weak, format!("Точок пропущено: {}", r.task.dots));
+                }
+                if r.task.tight > 0 {
+                    let why = "Вхід чи перемички не вмістилися, або контур зібрано з окремих ліній, або поруч незамкнений різ";
+                    ui.colored_label(p.bad, format!("Без входу чи перемичок: {}", r.task.tight)).on_hover_text(why);
                 }
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

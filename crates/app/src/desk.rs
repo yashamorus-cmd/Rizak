@@ -1,6 +1,8 @@
 //! Робоче поле — стіл верстата: розмір, готові розміри й файл налаштувань. До документа не належить.
 use crate::app::App;
+use crate::export::RdKey;
 use crate::jobs::Jobs;
+use crate::leads::LeadSet;
 use crate::machine::Machines;
 use crate::materials::Materials;
 use crate::props::field;
@@ -105,6 +107,8 @@ impl App {
             self.machines = Machines::parse(&text);
             self.materials = Materials::parse(&text);
             self.jobs = Jobs::parse(&text);
+            self.leads = LeadSet::parse(&text);
+            self.rd_key = RdKey::parse(&text);
         }
         self.settings = path;
         self
@@ -125,7 +129,7 @@ impl App {
     }
 
     pub fn save_settings(&mut self) {
-        let text = self.canvas.set.desk.text() + &self.machines.text() + &self.materials.text() + &self.jobs.text();
+        let text = self.canvas.set.desk.text() + &self.machines.text() + &self.materials.text() + &self.jobs.text() + &self.leads.text() + &self.rd_key.text();
         if let Some(Err(e)) = self.settings.as_ref().map(|p| save(p, &text)) {
             self.error = Some(format!("Не вдалося запам'ятати налаштування: {e}"));
         }

@@ -1,14 +1,27 @@
 //! Вкладка «Шари»: видимість, активний шар, назви й кольори.
 use crate::app::App;
-use crate::jobs::numbered;
+use crate::jobs::{Job, numbered};
 use crate::opened::COLORS;
-use crate::panels::{note, right, rows, swatch};
+use crate::panels::{ROW, note, right, rows, swatch};
 use crate::props::field;
 use crate::theme;
 use eframe::egui::{self, Align, Label, Layout, Rect, RichText, ScrollArea, Sense, Stroke, UiBuilder, Vec2, pos2};
 
+/// Скільки рядків списку видно завжди, хоч би як мало було місця.
+const MIN_ROWS: f32 = 3.0;
+/// Менше за це, точок, верхній частині не лишаємо: інакше в ній не видно й одного поля.
+const MIN_HEAD: f32 = 80.0;
+
 impl App {
     pub fn layers(&mut self, ui: &mut egui::Ui) {
+        // у низькому вікні панель вибраного займає пів висоти: верх прокручується, а список лишається видним
+        let room = (ui.available_height() - MIN_ROWS * ROW).max(MIN_HEAD);
+        ScrollArea::vertical().id_salt("layer head").max_height(room).show(ui, |ui| self.layer_head(ui));
+        self.layer_list(ui);
+    }
+
+    /// Кнопки, активний шар і що верстат робить його кольором.
+    fn layer_head(&mut self, ui: &mut egui::Ui) {
         let p = theme::of(ui);
         let Some(o) = &mut self.opened else { return };
         ui.horizontal(|ui| {
@@ -58,11 +71,18 @@ impl App {
             if !mode.is_empty() {
                 note(ui, mode);
             }
+            if self.jobs.of(c) == Job::Cut {
+                self.lead_fields(ui);
+            }
             ui.separator();
         }
+    }
+
+    fn layer_list(&mut self, ui: &mut egui::Ui) {
+        let p = theme::of(ui);
         let Some(o) = &mut self.opened else { return };
         let doc = o.doc().clone();
-        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        ScrollArea::vertical().id_salt("layer list").auto_shrink(false).show(ui, |ui| {
             let mut toggle = None;
             let clicked = rows(
                 ui,

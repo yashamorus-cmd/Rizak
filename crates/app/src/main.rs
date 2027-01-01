@@ -14,6 +14,7 @@ mod gpu;
 mod icons;
 mod jobs;
 mod layers;
+mod leads;
 mod machine;
 mod materials;
 mod nesting;

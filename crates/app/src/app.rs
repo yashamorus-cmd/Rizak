@@ -4,6 +4,8 @@ use crate::commands::Clip;
 use crate::cutting::Cutting;
 use crate::jobs::Jobs;
 use crate::machine::Machines;
+use crate::export::RdKey;
+use crate::leads::LeadSet;
 use crate::materials::Materials;
 use crate::nesting::Nesting;
 use crate::opened::{Opened, same_file};
@@ -216,6 +218,8 @@ pub struct App {
     pub cutting: Cutting,
     pub machines: Machines,
     pub materials: Materials,
+    pub leads: LeadSet,
+    pub rd_key: RdKey,
     pub textbox: TextBox,
     pub jobs: Jobs,
     /// Висота вмісту панелі властивостей у попередньому кадрі.
@@ -265,6 +269,8 @@ impl App {
             cutting: Cutting::default(),
             machines: Machines::default(),
             materials: Materials::default(),
+            leads: LeadSet::default(),
+            rd_key: RdKey::default(),
             textbox: TextBox::default(),
             jobs: Jobs::default(),
             picked_height: 250.0,

@@ -6,6 +6,8 @@
 /// Ключ перемішування більшості контролерів (644X тощо). В інших він інший: за MeerK40t 0x11 у 634XG,
 /// зразком не підтверджено.
 pub const DEFAULT_MAGIC: u8 = 0x88;
+/// Ключ RDC634XG за MeerK40t (rdjob.py: «0x11 for the 634XG»); зразком не підтверджено.
+pub const MAGIC_634XG: u8 = 0x11;
 /// 100 % потужності.
 pub const POWER_MAX: u16 = 0x3FFF;
 

@@ -1,7 +1,8 @@
 //! Завдання верстату: з креслення, черги й режимів — послідовність проходів променя в міліметрах.
 //! Сумнівне не виправляємо й не обрізаємо, а відмовляємо: помилка тут — зіпсований матеріал або пожежа.
-use crate::contour::duplicates;
+use crate::contour::{contours, duplicates, outline};
 use crate::edit::corner;
+use crate::leads::{Fence, Leads, Led, lead};
 use crate::parts::early;
 use crate::{Anchor, Bounds, Document, Pt, pt};
 
@@ -34,6 +35,8 @@ pub struct LayerJob {
     pub turn: u32,
     /// Ріже наскрізь: після такого контуру деталь уже не закріплена.
     pub through: bool,
+    /// Вхід, вихід, перекриття й перемички. Діють лише на замкнені контури наскрізного різу: більше ніде відходу немає.
+    pub leads: Leads,
 }
 
 /// Усе, що робиться одним режимом підряд.
@@ -58,6 +61,8 @@ pub struct Task {
     pub doubled: usize,
     /// Фігури без довжини: пропущено.
     pub dots: usize,
+    /// Контури, де вхід, вихід, перекриття чи перемички не вмістилися: там їх немає.
+    pub tight: usize,
 }
 
 fn length(s: &[Pt]) -> f64 {
@@ -108,8 +113,8 @@ fn check(name: &str, m: &LaserMode) -> Result<(), String> {
     Err(format!("«{name}»: {wrong}"))
 }
 
-/// Додає ламану до проходів; якщо вона продовжує попередню — промінь не вимикаємо.
-fn append(strokes: &mut Vec<Vec<Pt>>, single: &mut bool, mut next: Vec<Pt>) {
+/// Додає ламану до проходів; якщо вона продовжує попередню — промінь не вимикаємо. true — почався новий прохід.
+fn append(strokes: &mut Vec<Vec<Pt>>, single: &mut bool, mut next: Vec<Pt>) -> bool {
     let meet = |a: Pt, b: Pt| a.dist(b) < JOIN;
     let ends = |s: &[Pt]| (s[0], s[s.len() - 1]);
     if let Some(last) = strokes.last_mut() {
@@ -126,15 +131,56 @@ fn append(strokes: &mut Vec<Vec<Pt>>, single: &mut bool, mut next: Vec<Pt>) {
             if meet(end, next[0]) {
                 last.extend_from_slice(&next[1..]);
                 *single = false;
-                return;
+                return false;
             }
         }
     }
     strokes.push(next);
     *single = true;
+    true
 }
 
-/// layers — що робити з кожним шаром; None чи немає в списку — не різати. Сховані шари теж не ріжемо.
+/// Додає вхід, вихід, перекриття й перемички. solid — чи ріже наскрізь кожен прохід кожного етапу цілком;
+/// home — у який прохід якого етапу пішла кожна фігура креслення. Повертає, скільки контурів лишилося без них.
+fn add_leads(doc: &Document, layers: &[Option<LayerJob>], stages: &mut [(u32, Stage)], solid: &[Vec<bool>], home: &[Option<(usize, usize)>]) -> usize {
+    let asked = |layer: usize| layers.get(layer).copied().flatten().filter(|j| j.through && !j.leads.is_off() && doc.layers[layer].visible).map(|j| j.leads);
+    if !home.iter().enumerate().any(|(i, h)| h.is_some() && asked(doc.objects[i].layer).is_some()) {
+        return 0;
+    }
+    // різ зі схованих шарів теж тут: його виріжуть іншим разом, а де деталь і де отвір, видно вже зараз
+    let through = |i: &usize| layers.get(doc.objects[*i].layer).copied().flatten().is_some_and(|j| j.through) && doc.objects[*i].shape.is_finite();
+    let cut: Vec<usize> = (0..doc.objects.len()).filter(through).collect();
+    let ground = Document { layers: doc.layers.clone(), objects: cut.iter().map(|&i| doc.objects[i].clone()).collect() };
+    // лінії контуру в кресленні бувають у будь-якому порядку, тож зшиваємо за кінцями, а не за проходами
+    let chains = contours(&ground, &vec![false; cut.len()]);
+    let lines: Vec<Vec<Pt>> = chains.iter().map(|c| outline(&ground, c, CURVE_TOL)).collect();
+    let fence = Fence::new(lines.iter().map(Vec::as_slice));
+    let mut count: Vec<Vec<usize>> = solid.iter().map(|s| vec![0; s.len()]).collect();
+    home.iter().flatten().for_each(|&(n, i)| count[n][i] += 1);
+    let (mut changed, mut tight): (Vec<(usize, usize, Led)>, _) = (vec![], 0);
+    for c in chains.iter().filter(|c| c.closed) {
+        let first = cut[c.parts[0].0];
+        let (Some(leads), Some((n, i))) = (asked(doc.objects[first].layer), home[first]) else { continue };
+        let line = &stages[n].1.strokes[i];
+        // контур, який промінь проходить не одним замкненим проходом, лишається як є, але людина має про це знати
+        let whole = solid[n][i] && count[n][i] == c.parts.len() && c.parts.iter().all(|p| home[cut[p.0]] == Some((n, i))) && line[0].dist(line[line.len() - 1]) < JOIN;
+        if whole {
+            changed.push((n, i, lead(line, fence.depth(line) % 2 == 1, &leads, &fence)));
+        } else {
+            tight += 1;
+        }
+    }
+    tight += changed.iter().filter(|c| c.2.tight).count();
+    // з кінця: перемички дають кілька проходів замість одного й зсунули б номери наступних
+    changed.sort_by_key(|c| (c.0, c.1));
+    for (n, i, led) in changed.into_iter().rev() {
+        stages[n].1.strokes.splice(i..=i, led.strokes);
+    }
+    tight
+}
+
+/// layers — що робити з кожним шаром; None чи немає в списку — не різати. Сховані шари теж не ріжемо,
+/// але наскрізний різ на них лишається контурами деталей: від нього залежить, де відхід.
 /// anchor — точка габариту, з якої верстат стартує: ліворуч чи праворуч, унизу чи вгорі.
 /// field — розмір поля верстата від нуля координат; None — не перевіряти.
 /// Порядок: черга шарів, далі — як у кресленні.
@@ -145,6 +191,8 @@ pub fn task(doc: &Document, layers: &[Option<LayerJob>], field: Option<Pt>, anch
     let (mut stages, mut dots, mut points): (Vec<(u32, Stage)>, _, _) = (vec![], 0, 0);
     let mut members: Vec<Vec<usize>> = vec![];
     let mut singles: Vec<bool> = vec![];
+    let mut solid: Vec<Vec<bool>> = vec![];
+    let mut home: Vec<Option<(usize, usize)>> = vec![None; doc.objects.len()];
     for i in ids {
         let o = &doc.objects[i];
         let Some(j) = job(o.layer) else { continue };
@@ -155,6 +203,7 @@ pub fn task(doc: &Document, layers: &[Option<LayerJob>], field: Option<Pt>, anch
                 stages.push((j.turn, Stage { layers: vec![], mode: j.mode, strokes: vec![] }));
                 members.push(vec![]);
                 singles.push(false);
+                solid.push(vec![]);
                 Ok::<_, String>(stages.len() - 1)
             },
             Ok,
@@ -162,6 +211,7 @@ pub fn task(doc: &Document, layers: &[Option<LayerJob>], field: Option<Pt>, anch
         if !o.shape.is_finite() {
             return Err(format!("«{}»: у фігури неправильні координати", doc.layers[o.layer].name));
         }
+        j.leads.check().map_err(|e| format!("«{}»: {e}", doc.layers[o.layer].name))?;
         let line = o.shape.flatten(CURVE_TOL);
         points += line.len();
         if points > MAX_POINTS {
@@ -175,9 +225,15 @@ pub fn task(doc: &Document, layers: &[Option<LayerJob>], field: Option<Pt>, anch
         if !stage.layers.contains(&o.layer) {
             stage.layers.push(o.layer);
         }
-        append(&mut stage.strokes, &mut singles[place], line);
+        if append(&mut stage.strokes, &mut singles[place], line) {
+            solid[place].push(j.through);
+        } else if let Some(whole) = solid[place].last_mut() {
+            *whole &= j.through;
+        }
+        home[i] = Some((place, stage.strokes.len() - 1));
         members[place].push(i);
     }
+    let tight = add_leads(doc, layers, &mut stages, &solid, &home);
     let stages: Vec<Stage> = stages.into_iter().map(|s| s.1).filter(|s| !s.strokes.is_empty()).collect();
     let bounds = Bounds::of(stages.iter().flat_map(|s| s.strokes.iter().flatten().copied())).ok_or("Немає чого різати")?;
     if let Some(f) = field
@@ -188,5 +244,5 @@ pub fn task(doc: &Document, layers: &[Option<LayerJob>], field: Option<Pt>, anch
     let used = members.concat();
     let made = Document { layers: doc.layers.clone(), objects: used.iter().map(|&i| doc.objects[i].clone()).collect() };
     let through: Vec<bool> = made.objects.iter().map(|o| job(o.layer).is_some_and(|j| j.through)).collect();
-    Ok(Task { origin: corner(&bounds, anchor), stages, bounds, early: early(&made, &through), doubled: duplicates(&made).len(), dots })
+    Ok(Task { origin: corner(&bounds, anchor), stages, bounds, early: early(&made, &through), doubled: duplicates(&made).len(), dots, tight })
 }

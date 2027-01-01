@@ -11,7 +11,7 @@ fn stage(strokes: Vec<Vec<Pt>>) -> Stage {
 /// Старт — ліворуч угорі, як у типових Options.
 fn task(stages: Vec<Stage>) -> Task {
     let bounds = Bounds::of(stages.iter().flat_map(|s| s.strokes.iter().flatten().copied())).unwrap();
-    Task { origin: pt(bounds.min.x, bounds.max.y), stages, bounds, early: 0, doubled: 0, dots: 0 }
+    Task { origin: pt(bounds.min.x, bounds.max.y), stages, bounds, early: 0, doubled: 0, dots: 0, tight: 0 }
 }
 
 /// Креслення зі square_tri: точки файла, перевернуті в Y угору.
