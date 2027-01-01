@@ -106,7 +106,7 @@ fn options(samples: u16) -> eframe::NativeOptions {
     // «Вийти» з готового меню winit обриває програму, не питаючи про незбережене; без нього Cmd+Q — наша команда
     #[cfg(target_os = "macos")]
     {
-        use eframe::egui_glow::egui_winit::winit::platform::macos::EventLoopBuilderExtMacOS;
+        use winit::platform::macos::EventLoopBuilderExtMacOS;
         options.event_loop_builder = Some(Box::new(|builder| {
             builder.with_default_menu(false);
         }));

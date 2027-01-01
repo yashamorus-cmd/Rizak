@@ -2048,6 +2048,7 @@ dependencies = [
  "rizak-formats",
  "rizak-rd",
  "rizak-text",
+ "winit",
  "winresource",
 ]
 
