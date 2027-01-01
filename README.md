@@ -7,8 +7,23 @@
 **Стан: рання розробка, версії 0.1 ще немає.** Найбільше перевірено на Linux; на macOS 11 програма запускається, решту ще перевіряємо; на справжньому комп'ютері з Windows не перевірено.
 
 ## Встановлення
-Вставте команду в термінал — програма завантажиться, встановиться й з'явиться в меню. Та сама команда оновлює її.
+Натисніть кнопку своєї системи — файл завантажиться.
+
+<a href="https://github.com/yashamorus-cmd/Rizak/releases/download/proba-3/rizak-0.1.0-macos.zip"><img src="docs/download-macos.svg" alt="Завантажити для macOS" height="52"></a>
+<a href="https://github.com/yashamorus-cmd/Rizak/releases/download/proba-3/rizak-0.1.0-windows-x86_64.zip"><img src="docs/download-windows.svg" alt="Завантажити для Windows" height="52"></a>
+<a href="https://github.com/yashamorus-cmd/Rizak/releases/download/proba-3/rizak_0.1.0_amd64.deb"><img src="docs/download-linux.svg" alt="Завантажити для Linux" height="52"></a>
+
+Далі:
+- **macOS** (10.12 і новіші, Intel і Apple): відкрийте завантажений файл і перетягніть Rizak у «Програми». Перший раз відкривайте правим клацанням → «Відкрити»: програму не підписано сертифікатом Apple.
+- **Windows** (10 і новіші, 64 біти): розпакуйте архів і запустіть `rizak.exe`. Якщо з'явиться синє вікно — «Докладніше» → «Усе одно виконати». На справжньому комп'ютері ще не перевірено.
+- **Linux** (Ubuntu 22.04, Debian 12, Mint 21 і новіші): відкрийте завантажений файл `.deb` — система запропонує встановити. Якщо не запропонує, скористайтеся командою нижче.
+
 Це пробні збірки, не підписані.
+
+<details>
+<summary>Або однією командою в терміналі</summary>
+
+Команда сама завантажує, встановлює й відкриває програму; вона ж оновлює її.
 
 **macOS** (10.12 і новіші, Intel і Apple) — у «Термінал»:
 ```
@@ -43,6 +58,10 @@ rm ~/.local/bin/rizak ~/.local/share/applications/rizak.desktop ~/.local/share/i
 # Windows (PowerShell)
 Remove-Item -Recurse "$env:LOCALAPPDATA\Programs\Rizak", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Rizak.lnk"
 ```
+
+</details>
+
+Видалити: на macOS перетягніть Rizak із «Програм» у «Смітник», на Windows зітріть теку з програмою, на Linux видаліть Rizak у «Програмах» системи.
 Налаштування лишаються: `~/.config/rizak` на Linux, `%APPDATA%\rizak` на Windows, `~/Library/Application Support/rizak` на macOS.
 
 ## Що вміє
